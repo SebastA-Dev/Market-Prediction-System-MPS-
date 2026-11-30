@@ -25,7 +25,6 @@ export class EducationalGuideComponent {
               <span class="text-[11px] font-extrabold uppercase tracking-widest px-3 py-1 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 inline-flex items-center gap-1.5">
                 <i class="fas fa-book-open"></i> Academia y Recursos Financieros
               </span>
-              <span class="text-[11px] font-semibold text-slate-400 hidden sm:inline">• Información directa sin modales</span>
             </div>
             <h1 class="text-3xl sm:text-4xl font-black text-white tracking-tight">
               Guía Completa de <span class="text-gradient-indigo">Inversión Cuantitativa</span>

@@ -52,7 +52,7 @@ export class AdvisorController {
       });
 
       // Feedback al usuario
-      globalAppState.showToast(`¡Plan generado con éxito! (${intentResult.executionTimeMs} ms)`, 'success');
+      globalAppState.showToast('¡Plan generado con éxito!', 'success');
       
       // Desplazamiento suave hacia los resultados
       setTimeout(() => {
@@ -70,7 +70,7 @@ export class AdvisorController {
       } else if (err.status === 408) {
         userFriendlyMsg = 'Tiempo de espera agotado al conectar con el motor analítico.';
       } else if (!err.status || err.message.includes('Failed to fetch')) {
-        userFriendlyMsg = 'Servicio Python FastAPI no disponible en http://localhost:8000. Inicia el servidor o revisa la conexión.';
+        userFriendlyMsg = 'No se pudo conectar con el servicio de análisis en este momento. Intenta nuevamente en unos segundos.';
       }
 
       globalAppState.set({

@@ -30,9 +30,6 @@ export class ResultsComponent {
                   <button id="btn-retry-prompt" class="px-5 py-2.5 bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs rounded-xl border border-slate-700 flex items-center gap-2 transition-all cursor-pointer">
                     <i class="fas fa-rotate-right"></i> Reintentar consulta
                   </button>
-                  <button id="btn-use-fallback" class="px-5 py-2.5 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 font-bold text-xs rounded-xl border border-emerald-500/30 flex items-center gap-2 transition-all cursor-pointer">
-                    <i class="fas fa-eye"></i> Ver simulación basal
-                  </button>
                 </div>
               </div>
             </div>
@@ -103,7 +100,7 @@ export class ResultsComponent {
                 Orden Estratégica: <span class="text-gradient-emerald">Portafolio Multiactivo All-Weather</span>
               </h2>
               <p class="text-sm text-slate-300 mt-2 max-w-2xl leading-relaxed">
-                Para tu capital de <strong class="text-white font-mono text-base">${amountStr}</strong>, la orden de la IA es distribuir el presupuesto en 4 frentes. **Presiona cualquier tarjeta para ver el desglose exacto de empresas y dividendos.**
+                Para tu capital de <strong class="text-white font-mono text-base">${amountStr}</strong>, la orden de la IA es distribuir el presupuesto en 4 frentes. <strong class="text-white">Presiona cualquier tarjeta para ver el desglose exacto de empresas y dividendos.</strong>
               </p>
             </div>
             <div class="flex flex-col sm:flex-row lg:flex-col gap-3 w-full lg:w-auto">
@@ -406,7 +403,7 @@ export class ResultsComponent {
         <!-- TARJETAS DETALLADAS DE EMPRESAS/ETFS -->
         <div class="space-y-4">
           <h3 class="text-xl font-bold text-white flex items-center gap-2">
-            <i class="fas fa-list-check text-fintech-emerald"></i> Ordenes Individuales de Compra Sugeridas
+            <i class="fas fa-list-check text-fintech-emerald"></i> Órdenes Individuales de Compra Sugeridas
           </h3>
 
           <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-2 gap-5">
@@ -619,7 +616,8 @@ export class ResultsComponent {
       chartManager.renderProjectionChart('projectionChart', amount);
     } else if (state.activeSector && document.getElementById('microSectorChart')) {
       const sectorId = state.activeSector;
-      const budget = Math.round((state.predictionIntent?.requestedAmount || 20000) * 0.35);
+      const sectorPctMap = { tech: 0.35, sp500: 0.35, commodities: 0.20, cash: 0.10 };
+      const budget = Math.round((state.predictionIntent?.requestedAmount || 20000) * (sectorPctMap[sectorId] || 0.35));
       if (sectorId === 'tech') {
         chartManager.renderBarChart('microSectorChart', ['AAPL', 'META', 'MSFT', 'NVDA'], [Math.round(budget*0.3), Math.round(budget*0.25), Math.round(budget*0.25), Math.round(budget*0.2)]);
       } else if (sectorId === 'sp500') {
