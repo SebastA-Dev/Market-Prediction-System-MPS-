@@ -17,6 +17,8 @@ export class HeaderComponent {
 
   render(state) {
     const isAdvisor = state.currentView === 'advisor';
+    const isGuide = state.currentView === 'guide';
+    const isPortfolio = state.currentView === 'portfolio';
     const unreadCount = (state.notifications || []).filter(n => !n.read).length;
     const user = state.user || { displayName: 'Invitado', initials: 'IN', isAuthenticated: false };
 
@@ -35,27 +37,37 @@ export class HeaderComponent {
             </div>
           </div>
           
-          <!-- Nav Controls: Advisor, Investment Guide, Notifications, User Profile -->
+          <!-- Nav Controls: Advisor, Portfolio (Protected), Investment Guide, Notifications, User Profile -->
           <div class="flex items-center gap-2 sm:gap-3">
             
-            <!-- Toggle View: Advisor Mode -->
+            <!-- Public View: Advisor Mode -->
             <button id="nav-advisor-btn" class="flex items-center gap-2 px-3 py-2 rounded-xl ${
               isAdvisor
                 ? 'bg-fintech-emerald/20 text-emerald-400 border border-fintech-emerald/40 font-bold'
                 : 'bg-slate-900/90 hover:bg-slate-800 text-slate-300 border border-slate-700/80 font-semibold'
-            } transition-all text-xs shadow-sm">
+            } transition-all text-xs shadow-sm cursor-pointer">
               <i class="fas fa-robot text-sm"></i>
               <span class="hidden sm:inline">Consejero IA</span>
             </button>
 
-            <!-- Dedicated Page: Guía de Inversión -->
+            <!-- Protected View: Mi Portafolio -->
+            <button id="nav-portfolio-btn" class="flex items-center gap-2 px-3 py-2 rounded-xl ${
+              isPortfolio
+                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-bold'
+                : 'bg-slate-900/90 hover:bg-slate-800 text-slate-300 border border-slate-700/80 font-semibold'
+            } transition-all text-xs shadow-sm cursor-pointer" title="${user.isAuthenticated ? 'Ver mis activos guardados' : 'Requiere iniciar sesión'}">
+              <i class="fas ${user.isAuthenticated ? 'fa-vault text-emerald-400' : 'fa-lock text-slate-400'} text-xs"></i>
+              <span class="hidden sm:inline">Portafolio</span>
+            </button>
+
+            <!-- Public View: Guía de Inversión -->
             <button id="nav-guide-btn" class="flex items-center gap-2 px-3 py-2 rounded-xl ${
-              !isAdvisor
+              isGuide
                 ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/40 font-bold'
                 : 'bg-slate-900/90 hover:bg-slate-800 text-slate-300 border border-slate-700/80 font-semibold'
-            } transition-all text-xs shadow-sm">
+            } transition-all text-xs shadow-sm cursor-pointer">
               <i class="fas fa-graduation-cap text-indigo-400 text-sm"></i>
-              <span class="hidden sm:inline">Guía de Inversión</span>
+              <span class="hidden sm:inline">Guía</span>
             </button>
 
             <div class="h-6 w-px bg-slate-800 mx-1"></div>
@@ -74,14 +86,14 @@ export class HeaderComponent {
                 <div class="flex items-center justify-between border-b border-slate-800 pb-3 mb-3">
                   <div class="flex items-center gap-2">
                     <i class="fas fa-chart-line text-emerald-400 text-xs"></i>
-                    <h4 class="font-bold text-white text-xs uppercase tracking-wider">Cambios en Métricas Guardadas</h4>
+                    <h4 class="font-bold text-white text-xs uppercase tracking-wider">Alertas de la Sesión</h4>
                   </div>
-                  <button id="clear-notifs-btn" class="text-[10px] text-slate-400 hover:text-emerald-400 font-semibold">Marcar leídas</button>
+                  <button id="clear-notifs-btn" class="text-[10px] text-slate-400 hover:text-emerald-400 font-semibold cursor-pointer">Limpiar</button>
                 </div>
                 <div class="space-y-2.5 max-h-72 overflow-y-auto custom-scrollbar">
                   ${
                     (state.notifications || []).length === 0
-                      ? `<div class="p-4 text-center text-xs text-slate-400">Sin notificaciones nuevas.</div>`
+                      ? `<div class="p-4 text-center text-xs text-slate-400">Sin alertas en esta sesión. Las señales BUY/SELL de la IA y cambios en tu portafolio aparecerán aquí.</div>`
                       : state.notifications.map(n => `
                         <div class="p-2.5 rounded-xl bg-slate-900 border border-slate-800 text-xs hover:border-slate-700 transition-all flex items-start gap-2.5">
                           <span class="w-7 h-7 rounded-lg bg-emerald-500/20 text-emerald-400 font-bold font-mono text-[10px] flex items-center justify-center shrink-0 border border-emerald-500/30">${n.ticker}</span>
@@ -121,6 +133,9 @@ export class HeaderComponent {
     const navAdvBtn = container.querySelector('#nav-advisor-btn');
     if (navAdvBtn) navAdvBtn.onclick = () => this.advisor.switchView('advisor');
 
+    const navPortBtn = container.querySelector('#nav-portfolio-btn');
+    if (navPortBtn) navPortBtn.onclick = () => this.advisor.switchView('portfolio');
+
     const navGuideBtn = container.querySelector('#nav-guide-btn');
     if (navGuideBtn) navGuideBtn.onclick = () => this.advisor.switchView('guide');
 
@@ -132,7 +147,11 @@ export class HeaderComponent {
 
     const userProfileBtn = container.querySelector('#user-profile-header-btn');
     if (userProfileBtn) userProfileBtn.onclick = () => {
-      this.portfolio.openModal(state.user?.isAuthenticated ? 'settings' : 'auth');
+      if (state.user?.isAuthenticated) {
+        this.advisor.switchView('profile');
+      } else {
+        this.portfolio.openModal('auth');
+      }
     };
   }
 }

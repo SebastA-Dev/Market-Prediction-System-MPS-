@@ -15,7 +15,6 @@ export class UserModalComponent {
 
   render(state) {
     const isOpen = state.isUserModalOpen;
-    const activeTab = state.userModalTab || 'tracked';
     const user = state.user || {
       id: null,
       displayName: 'Invitado',
@@ -24,6 +23,12 @@ export class UserModalComponent {
       initials: 'IN',
       isAuthenticated: false
     };
+    const isAuth = Boolean(user.isAuthenticated);
+    const activeTab = (!isAuth && (state.userModalTab === 'tracked' || state.userModalTab === 'settings'))
+      ? 'auth'
+      : (state.userModalTab || (isAuth ? 'settings' : 'auth'));
+    const isSubmitting = Boolean(state.isAuthSubmitting);
+    const authError = state.authError;
 
     const portfolio = state.portfolio || [];
     let totalTracked = 0;
@@ -62,22 +67,24 @@ export class UserModalComponent {
 
           <!-- User Modal Navigation Tabs -->
           <div class="flex border-b border-slate-800 bg-slate-900/50 text-xs font-bold">
-            <button id="tab-btn-tracked" class="flex-1 py-3 px-4 border-b-2 ${activeTab === 'tracked' ? 'border-emerald-500 text-emerald-400' : 'border-transparent text-slate-400 hover:text-white'} transition-all flex items-center justify-center gap-2 cursor-pointer">
-              <i class="fas fa-vault"></i> Mis Inversiones Guardadas (<span id="user-tracked-count">${portfolio.length}</span>)
-            </button>
-            <button id="tab-btn-settings" class="flex-1 py-3 px-4 border-b-2 ${activeTab === 'settings' ? 'border-indigo-500 text-indigo-400' : 'border-transparent text-slate-400 hover:text-white'} transition-all flex items-center justify-center gap-2 cursor-pointer">
-              <i class="fas fa-id-card"></i> Mi Perfil
-            </button>
+            ${isAuth ? `
+              <button id="tab-btn-tracked" class="flex-1 py-3 px-4 border-b-2 ${activeTab === 'tracked' ? 'border-emerald-500 text-emerald-400' : 'border-transparent text-slate-400 hover:text-white'} transition-all flex items-center justify-center gap-2 cursor-pointer">
+                <i class="fas fa-vault"></i> Mi Portafolio (<span id="user-tracked-count">${portfolio.length}</span>)
+              </button>
+              <button id="tab-btn-settings" class="flex-1 py-3 px-4 border-b-2 ${activeTab === 'settings' ? 'border-indigo-500 text-indigo-400' : 'border-transparent text-slate-400 hover:text-white'} transition-all flex items-center justify-center gap-2 cursor-pointer">
+                <i class="fas fa-id-card"></i> Mi Perfil
+              </button>
+            ` : ''}
             <button id="tab-btn-auth" class="flex-1 py-3 px-4 border-b-2 ${activeTab === 'auth' ? 'border-purple-500 text-purple-400' : 'border-transparent text-slate-400 hover:text-white'} transition-all flex items-center justify-center gap-2 cursor-pointer">
-              <i class="fas fa-key"></i> Sesión Micronaut
+              <i class="fas fa-key"></i> ${isAuth ? 'Sesión Activa' : 'Iniciar Sesión / Registro'}
             </button>
           </div>
 
-          <!-- Modal Tab 1: Investments Tracked -->
-          <div id="user-tab-tracked" class="p-6 overflow-y-auto custom-scrollbar space-y-4 ${activeTab === 'tracked' ? '' : 'hidden'}">
+          <!-- Modal Tab 1: Investments Tracked (Protegida) -->
+          <div id="user-tab-tracked" class="p-6 overflow-y-auto custom-scrollbar space-y-4 ${activeTab === 'tracked' && isAuth ? '' : 'hidden'}">
             <div class="flex items-center justify-between text-xs text-slate-400 bg-slate-900 p-3 rounded-xl border border-slate-800">
-              <span>Capital Seguimiento Activo:</span>
-              <span class="font-mono font-bold text-emerald-400 text-sm" id="user-total-tracked-amount">${totalTrackedFormatted} USD</span>
+              <span>Activos guardados en cuenta:</span>
+              <span class="font-mono font-bold text-emerald-400 text-sm" id="user-total-tracked-amount">${portfolio.length} (${totalTrackedFormatted} est.)</span>
             </div>
 
             <div class="space-y-3" id="user-tracked-list">
@@ -86,7 +93,7 @@ export class UserModalComponent {
                   ? `
                     <div class="text-center py-8 text-xs text-slate-400">
                       <i class="fas fa-folder-open text-2xl mb-2 text-slate-600 block"></i>
-                      Aún no has marcado ninguna inversión como invertida.
+                      Aún no has guardado ningún activo en tu portafolio.
                     </div>
                   `
                   : portfolio.map(item => `
@@ -96,14 +103,10 @@ export class UserModalComponent {
                           <span class="font-mono font-bold text-xs bg-slate-800 text-emerald-400 px-2 py-0.5 rounded border border-slate-700">${item.ticker}</span>
                           <span class="font-bold text-white text-xs">${item.name}</span>
                         </div>
-                        <span class="text-[10px] text-slate-400">Registrado: ${item.followingSince} • Estado: <strong class="text-emerald-400">${item.status}</strong></span>
+                        <span class="text-[10px] text-slate-400">Registrado: ${item.followingSince} • Sector: <strong class="text-emerald-400">${item.sector}</strong></span>
                       </div>
                       <div class="text-right flex items-center gap-3">
-                        <div>
-                          <div class="font-mono font-bold text-white text-sm">${item.formattedAmount}</div>
-                          <span class="text-[10px] text-emerald-400 font-bold">${item.change}</span>
-                        </div>
-                        <button class="btn-delete-tracked w-7 h-7 rounded-lg bg-slate-800 hover:bg-rose-500/20 hover:text-rose-400 text-slate-500 flex items-center justify-center text-xs transition-all cursor-pointer" data-ticker="${item.ticker}" title="Eliminar de portafolio">
+                        <button class="btn-delete-tracked w-7 h-7 rounded-lg bg-slate-800 hover:bg-rose-500/20 hover:text-rose-400 text-slate-400 flex items-center justify-center text-xs transition-all cursor-pointer" data-ticker="${item.ticker}" title="Eliminar de portafolio">
                           <i class="fas fa-trash"></i>
                         </button>
                       </div>
@@ -113,9 +116,9 @@ export class UserModalComponent {
             </div>
           </div>
 
-          <!-- Modal Tab 2: Datos reales de la cuenta recibidos de Micronaut -->
-          <div id="user-tab-settings" class="p-6 overflow-y-auto custom-scrollbar space-y-5 ${activeTab === 'settings' ? '' : 'hidden'}">
-            ${user.isAuthenticated ? `
+          <!-- Modal Tab 2: Datos reales de la cuenta (Protegida) -->
+          <div id="user-tab-settings" class="p-6 overflow-y-auto custom-scrollbar space-y-5 ${activeTab === 'settings' && isAuth ? '' : 'hidden'}">
+            ${isAuth ? `
               <div class="space-y-4">
                 <div>
                   <label class="block text-xs font-bold text-slate-300 uppercase tracking-wider mb-1">Correo de la cuenta</label>
@@ -129,63 +132,69 @@ export class UserModalComponent {
                   <label class="block text-xs font-bold text-slate-300 uppercase tracking-wider mb-1">Cuenta creada</label>
                   <div class="w-full bg-slate-900 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-white">${user.createdAt ? new Date(user.createdAt).toLocaleString() : 'Verificada por el servicio de autenticación'}</div>
                 </div>
-                <p class="text-[11px] text-slate-500">Estos datos provienen de la cuenta autenticada en el backend.</p>
+                <p class="text-[11px] text-slate-400">Estos datos provienen de tu sesión autenticada en PostgreSQL.</p>
               </div>
             ` : `
-              <div class="text-center py-8 text-xs text-slate-400">Inicia sesión para consultar los datos de tu perfil.</div>
+              <div class="text-center py-8 text-xs text-slate-400">Inicia sesión para consultar tu perfil.</div>
             `}
           </div>
 
-          <!-- Modal Tab 3: Micronaut Auth -->
+          <!-- Modal Tab 3: Acceso y Registro -->
           <div id="user-tab-auth" class="p-6 overflow-y-auto custom-scrollbar space-y-5 ${activeTab === 'auth' ? '' : 'hidden'}">
-            <div class="p-3.5 rounded-xl bg-purple-500/10 border border-purple-500/20 text-xs text-purple-300 leading-relaxed">
-              <i class="fas fa-shield-cat mr-1"></i> <strong>Integración con Backend Micronaut (Puerto 8080):</strong> Inicia sesión o regístrate para validar tu cuenta en PostgreSQL y consultar los datos asociados mediante JWT.
-            </div>
+            ${authError ? `
+              <div id="auth-inline-error" role="alert" class="p-3.5 rounded-xl bg-rose-500/15 border border-rose-500/40 text-xs text-rose-200 flex items-start gap-2">
+                <i class="fas fa-circle-exclamation text-rose-400 mt-0.5"></i>
+                <span>${authError}</span>
+              </div>
+            ` : ''}
 
-            ${user.isAuthenticated ? `
+            ${isAuth ? `
               <div class="p-4 rounded-2xl border border-emerald-500/20 bg-emerald-500/10 space-y-2 text-xs">
                 <div class="text-emerald-300 font-bold">Sesión autenticada</div>
-                <div class="text-slate-300">${user.email}</div>
-                <div class="text-slate-500 font-mono break-all">${user.id || ''}</div>
-                <button id="btn-logout-session" class="mt-2 px-4 py-1.5 rounded-xl bg-rose-500/20 text-rose-300 border border-rose-500/30 text-xs font-bold hover:bg-rose-500/30 transition-all cursor-pointer">Cerrar Sesión</button>
+                <div class="text-slate-200">${user.email}</div>
+                <div class="text-slate-400 font-mono break-all">${user.id || ''}</div>
+                <button id="btn-logout-session" class="mt-2 px-4 py-2 rounded-xl bg-rose-500/20 text-rose-300 border border-rose-500/30 text-xs font-bold hover:bg-rose-500/30 transition-all cursor-pointer">Cerrar Sesión</button>
               </div>
             ` : `
+            <div class="p-3.5 rounded-xl bg-indigo-500/10 border border-indigo-500/20 text-xs text-indigo-200 leading-relaxed">
+              <i class="fas fa-shield-halved mr-1"></i> Inicia sesión o crea una cuenta para guardar activos en tu portafolio y acceder a tu perfil.
+            </div>
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
               <!-- Login Form -->
-              <div class="glass-card p-4 rounded-2xl border border-slate-800 space-y-3">
+              <form id="form-login" class="glass-card p-4 rounded-2xl border border-slate-800 space-y-3" novalidate>
                 <h4 class="text-xs font-bold text-white uppercase tracking-wider flex items-center gap-1.5">
-                  <i class="fas fa-right-to-bracket text-emerald-400"></i> Iniciar Sesión (POST /api/v1/auth/login)
+                  <i class="fas fa-right-to-bracket text-emerald-400"></i> Iniciar Sesión
                 </h4>
                 <div>
-                  <label class="block text-[10px] text-slate-400 mb-1">Email</label>
-                  <input type="email" id="input-login-email" placeholder="usuario@quant.io" class="w-full bg-slate-900 border border-slate-800 rounded-lg p-2 text-xs text-white">
+                  <label for="input-login-email" class="block text-[10px] text-slate-400 mb-1">Correo electrónico</label>
+                  <input type="email" id="input-login-email" required placeholder="usuario@correo.com" class="w-full bg-slate-900 border border-slate-800 rounded-lg p-2 text-xs text-white">
                 </div>
                 <div>
-                  <label class="block text-[10px] text-slate-400 mb-1">Contraseña</label>
-                  <input type="password" id="input-login-password" placeholder="••••••••" class="w-full bg-slate-900 border border-slate-800 rounded-lg p-2 text-xs text-white">
+                  <label for="input-login-password" class="block text-[10px] text-slate-400 mb-1">Contraseña</label>
+                  <input type="password" id="input-login-password" required placeholder="••••••••" class="w-full bg-slate-900 border border-slate-800 rounded-lg p-2 text-xs text-white">
                 </div>
-                <button id="btn-exec-login" class="w-full py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs rounded-xl transition-all cursor-pointer">
-                  Entrar
+                <button type="submit" id="btn-exec-login" ${isSubmitting ? 'disabled' : ''} class="w-full py-2 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-bold text-xs rounded-xl transition-all cursor-pointer">
+                  ${isSubmitting ? 'Verificando...' : 'Entrar'}
                 </button>
-              </div>
+              </form>
 
               <!-- Register Form -->
-              <div class="glass-card p-4 rounded-2xl border border-slate-800 space-y-3">
+              <form id="form-register" class="glass-card p-4 rounded-2xl border border-slate-800 space-y-3" novalidate>
                 <h4 class="text-xs font-bold text-white uppercase tracking-wider flex items-center gap-1.5">
-                  <i class="fas fa-user-plus text-indigo-400"></i> Registro (POST /api/v1/users)
+                  <i class="fas fa-user-plus text-indigo-400"></i> Crear Cuenta
                 </h4>
                 <div>
-                  <label class="block text-[10px] text-slate-400 mb-1">Email</label>
-                  <input type="email" id="input-register-email" placeholder="nuevo@quant.io" class="w-full bg-slate-900 border border-slate-800 rounded-lg p-2 text-xs text-white">
+                  <label for="input-register-email" class="block text-[10px] text-slate-400 mb-1">Correo electrónico</label>
+                  <input type="email" id="input-register-email" required placeholder="nuevo@correo.com" class="w-full bg-slate-900 border border-slate-800 rounded-lg p-2 text-xs text-white">
                 </div>
                 <div>
-                  <label class="block text-[10px] text-slate-400 mb-1">Contraseña</label>
-                  <input type="password" id="input-register-password" placeholder="••••••••" class="w-full bg-slate-900 border border-slate-800 rounded-lg p-2 text-xs text-white">
+                  <label for="input-register-password" class="block text-[10px] text-slate-400 mb-1">Contraseña (mín. 8 caracteres)</label>
+                  <input type="password" id="input-register-password" required minlength="8" placeholder="Mínimo 8 caracteres" class="w-full bg-slate-900 border border-slate-800 rounded-lg p-2 text-xs text-white">
                 </div>
-                <button id="btn-exec-register" class="w-full py-2 bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs rounded-xl transition-all cursor-pointer">
-                  Crear Cuenta
+                <button type="submit" id="btn-exec-register" ${isSubmitting ? 'disabled' : ''} class="w-full py-2 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-bold text-xs rounded-xl transition-all cursor-pointer">
+                  ${isSubmitting ? 'Creando...' : 'Crear Cuenta'}
                 </button>
-              </div>
+              </form>
             </div>
             `}
           </div>
@@ -224,20 +233,22 @@ export class UserModalComponent {
       };
     });
 
-    // Login
-    const loginBtn = container.querySelector('#btn-exec-login');
-    if (loginBtn) {
-      loginBtn.onclick = () => {
+    // Login form (Enter + click)
+    const loginForm = container.querySelector('#form-login');
+    if (loginForm) {
+      loginForm.onsubmit = (e) => {
+        e.preventDefault();
         const email = container.querySelector('#input-login-email')?.value;
         const password = container.querySelector('#input-login-password')?.value;
         this.auth.login(email, password);
       };
     }
 
-    // Register
-    const registerBtn = container.querySelector('#btn-exec-register');
-    if (registerBtn) {
-      registerBtn.onclick = () => {
+    // Register form (Enter + click)
+    const registerForm = container.querySelector('#form-register');
+    if (registerForm) {
+      registerForm.onsubmit = (e) => {
+        e.preventDefault();
         const email = container.querySelector('#input-register-email')?.value;
         const password = container.querySelector('#input-register-password')?.value;
         this.auth.register(email, password);

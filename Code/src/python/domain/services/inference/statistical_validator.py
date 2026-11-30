@@ -29,13 +29,11 @@ class StatisticalValidator:
         cls,
         predicted_return: float,
         historical_returns: np.ndarray,
+        horizon: int = 5,
     ) -> StatisticalValidation:
         """
-        Evalúa si el retorno esperado proyectado por los modelos es estadísticamente
-        significativo respecto a la distribución histórica del activo.
-        
-        Hipótesis Nula H0: El retorno proyectado proviene de la distribución media histórica (ruido).
-        Hipótesis Alterna H1: El retorno proyectado difiere significativamente de H0.
+        Evalúa si el retorno esperado proyectado al horizonte h es estadísticamente
+        significativo respecto a la distribución histórica escalada a h días.
         """
         # Verificación RF-12: Desviación estándar nula o datos insuficientes
         if historical_returns is None or len(historical_returns) < 2:
@@ -57,8 +55,12 @@ class StatisticalValidator:
                 final_signal=SignalType.HOLD,
             )
 
-        # Cálculo del estadístico Z (normalizado por la desviación típica muestral)
-        z_score = (predicted_return - mean_hist) / (std_hist + 1e-9)
+        h = max(1, int(horizon))
+        mean_h = mean_hist * h
+        std_h = std_hist * math.sqrt(h)
+
+        # Cálculo del estadístico Z calibrado al horizonte h
+        z_score = (predicted_return - mean_h) / (std_h + 1e-9)
 
         # Cálculo del p-value (dos colas) mediante distribución normal estándar
         p_value = 2.0 * (1.0 - stats.norm.cdf(abs(z_score)))

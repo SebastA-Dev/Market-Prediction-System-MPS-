@@ -24,98 +24,60 @@ export class PortfolioApplicationService {
   }
 
   /**
-   * Obtiene la lista de inversiones del portafolio.
-   * Si el usuario está autenticado, consulta el endpoint real de Micronaut GET /api/v1/portfolio.
-   * Si no, recupera las inversiones locales guardadas en storage.
+   * Obtiene la lista de inversiones del portafolio desde Micronaut GET /api/v1/portfolio.
+   * Si no existe sesión autenticada, retorna lista vacía (sin mocks).
    * @returns {Promise<PortfolioItem[]>}
    */
   async getPortfolio() {
     const token = this._getToken();
-    if (token) {
-      const remoteItems = await this.portfolioRepository.getPortfolio(token);
-      // Una sesión autenticada solo muestra datos remotos de esa cuenta.
-      this.storagePort.setItem('mps_portfolio_cache', JSON.stringify(remoteItems));
-      return remoteItems;
+    if (!token) {
+      return [];
     }
 
-    const cached = this.storagePort.getItem('mps_portfolio_cache');
-    if (cached) {
-      try {
-        const raw = JSON.parse(cached);
-        return raw.map(i => new PortfolioItem(i));
-      } catch (e) {
-        // Fallback a lista inicial
-      }
-    }
-
-    // Datos base por defecto para experiencia inicial
-    const defaultItems = [
-      new PortfolioItem({
-        id: 'tech-allweather',
-        name: 'Sector Tecnología e IA',
-        ticker: 'TECH-SECTOR',
-        amount: 7000,
-        status: 'Invertido',
-        followingSince: '2026-08-10',
-        change: '+3.4%'
-      }),
-      new PortfolioItem({
-        id: 'sp500-allweather',
-        name: 'S&P 500 Indexado',
-        ticker: 'VOO',
-        amount: 4000,
-        status: 'Guardado',
-        followingSince: '2026-08-12',
-        change: '+1.1%'
-      })
-    ];
-    this.storagePort.setItem('mps_portfolio_cache', JSON.stringify(defaultItems));
-    return defaultItems;
+    const remoteItems = await this.portfolioRepository.getPortfolio(token);
+    this.storagePort.setItem('mps_portfolio_cache', JSON.stringify(remoteItems));
+    return remoteItems;
   }
 
   /**
-   * Elimina un activo del portafolio del usuario.
-   * Conecta con DELETE /api/v1/portfolio/{ticker} en Micronaut cuando hay sesión.
+   * Elimina un activo del portafolio del usuario en PostgreSQL (DELETE /api/v1/portfolio/{ticker}).
    * @param {string} ticker
    * @returns {Promise<boolean>}
    */
   async deleteItem(ticker) {
     const token = this._getToken();
-    if (token) {
-      await this.portfolioRepository.deleteFromPortfolio(ticker, token);
+    if (!token) {
+      const error = new Error('Debes iniciar sesión para gestionar tu portafolio.');
+      error.status = 401;
+      throw error;
     }
 
-    // Actualizar storage local
+    await this.portfolioRepository.deleteFromPortfolio(ticker, token);
     const items = await this.getPortfolio();
-    const filtered = items.filter(i => i.ticker.toUpperCase() !== ticker.toUpperCase());
-    this.storagePort.setItem('mps_portfolio_cache', JSON.stringify(filtered));
+    this.storagePort.setItem('mps_portfolio_cache', JSON.stringify(items));
     return true;
   }
 
   /**
-   * Agrega o marca un activo como invertido.
-   * Invoca el puerto de guardado de portafolio.
+   * Agrega o actualiza un activo seguido en PostgreSQL (POST /api/v1/portfolio).
    * @param {PortfolioItem} item
    * @returns {Promise<PortfolioItem>}
    */
   async saveItem(item) {
     const token = this._getToken();
-    let saved = item;
-
-    try {
-      saved = await this.portfolioRepository.saveToPortfolio(item, token);
-    } catch (error) {
-      console.info('Guardando en almacenamiento local:', error.message);
+    if (!token) {
+      const error = new Error('Debes iniciar sesión para gestionar tu portafolio.');
+      error.status = 401;
+      throw error;
     }
 
+    const saved = await this.portfolioRepository.saveToPortfolio(item, token);
     const items = await this.getPortfolio();
-    const existingIndex = items.findIndex(i => i.ticker.toUpperCase() === item.ticker.toUpperCase());
-    if (existingIndex >= 0) {
-      items[existingIndex] = saved;
-    } else {
-      items.push(saved);
-    }
     this.storagePort.setItem('mps_portfolio_cache', JSON.stringify(items));
     return saved;
+  }
+
+  clearCache() {
+    this.storagePort.removeItem('mps_portfolio_cache');
   }
 }

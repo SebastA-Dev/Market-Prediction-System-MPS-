@@ -8,7 +8,7 @@ import sys
 import logging
 from pathlib import Path
 from datetime import datetime, timedelta
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 import logging
 import pandas as pd
 from fastapi import HTTPException
@@ -207,3 +207,178 @@ class DataAcquisitionService:
                 f"[DataAcquisition] Error consultando FRED series {series_id}: {e}"
             )
             raise_upstream_error(e)
+
+    @staticmethod
+    def discover_universe(max_stocks: int = 20, max_crypto: int = 8) -> List[str]:
+        """
+        Descubre dinámicamente un universo representativo de activos:
+        1. FMP company_screener (mega/large cap balanceado por sector round-robin).
+        2. Fallback a Finnhub stock_symbols si FMP no alcanza max_stocks.
+        3. CoinGecko coins_markets excluyendo stablecoins.
+        """
+        discovered: List[str] = []
+        stocks_added = 0
+
+        # 1. FMP Company Screener (acciones de alta capitalización diversificadas por sector)
+        try:
+            screener_params = FMP_schemas.CompanyScreenerParams(
+                market_cap_more_than=50_000_000_000,
+                limit=max(max_stocks * 4, 60),
+            )
+            items = FMP_router.company_screener(screener_params)
+            by_sector: Dict[str, List[str]] = {}
+            for item in items:
+                sym = (getattr(item, "symbol", "") or "").strip().upper()
+                if not sym or len(sym) > 5 or not sym.isalpha():
+                    continue
+                sec = (getattr(item, "sector", None) or "General").strip()
+                by_sector.setdefault(sec, []).append(sym)
+
+            sector_queues = [list(dict.fromkeys(syms)) for syms in by_sector.values() if syms]
+            while stocks_added < max_stocks and any(sector_queues):
+                for q in sector_queues:
+                    if not q:
+                        continue
+                    sym = q.pop(0)
+                    if sym not in discovered:
+                        discovered.append(sym)
+                        stocks_added += 1
+                        if stocks_added >= max_stocks:
+                            break
+            logger.info(
+                f"[DataAcquisition] FMP screener aportó {stocks_added} acciones en {len(sector_queues)} sectores."
+            )
+        except Exception as e:
+            logger.warning(f"[DataAcquisition] FMP screener no disponible: {e}")
+
+        # 2. Polygon Grouped Daily (todo el mercado US ordenado por volumen en USD, saltando fines de semana)
+        if stocks_added < max_stocks:
+            checked_dates = 0
+            for days_back in range(1, 10):
+                dt = datetime.utcnow() - timedelta(days=days_back)
+                if dt.weekday() >= 5:
+                    continue
+                if checked_dates >= 2:
+                    break
+                checked_dates += 1
+                trade_date = dt.strftime("%Y-%m-%d")
+                try:
+                    pg_resp = PG_router.grouped_daily(
+                        PG_schemas.GroupedDailyParams(date=trade_date, adjusted=True)
+                    )
+                    if pg_resp and pg_resp.results:
+                        liquid_bars = sorted(
+                            [
+                                b
+                                for b in pg_resp.results
+                                if b.ticker.isalpha()
+                                and 1 <= len(b.ticker) <= 5
+                                and b.c > 5.0
+                                and b.v > 0
+                            ],
+                            key=lambda b: b.v * b.c,
+                            reverse=True,
+                        )
+                        for bar in liquid_bars:
+                            sym = bar.ticker.upper()
+                            if sym not in discovered:
+                                discovered.append(sym)
+                                stocks_added += 1
+                            if stocks_added >= max_stocks:
+                                break
+                        logger.info(
+                            f"[DataAcquisition] Polygon grouped_daily ({trade_date}) aportó {stocks_added} activos líquidos de {len(pg_resp.results)} totales."
+                        )
+                        break
+                except Exception as e:
+                    logger.warning(f"[DataAcquisition] Polygon grouped_daily ({trade_date}) no disponible: {e}")
+
+        # 3. Fallback Finnhub si aún faltan acciones
+        if stocks_added < max_stocks:
+            try:
+                params = FH_schemas.StockSymbolsParams(exchange="US")
+                symbols = FH_router.stock_symbols(params)
+                for item in symbols:
+                    sym = (getattr(item, "symbol", "") or "").strip().upper()
+                    sym_type = (getattr(item, "type", "") or "").strip().lower()
+                    if not sym or len(sym) > 5 or not sym.isalpha():
+                        continue
+                    if sym_type and "common" not in sym_type and "etp" not in sym_type:
+                        continue
+                    if sym not in discovered:
+                        discovered.append(sym)
+                        stocks_added += 1
+                    if stocks_added >= max_stocks:
+                        break
+                logger.info(f"[DataAcquisition] Total acciones tras fallback Finnhub: {stocks_added}.")
+            except Exception as e:
+                logger.warning(f"[DataAcquisition] No se pudo descubrir universo en Finnhub: {e}")
+
+        # 3. Criptomonedas principales en CoinGecko (/coins/markets) sin stablecoins
+        stablecoins = {
+            "USDT", "USDC", "DAI", "FDUSD", "USDS", "TUSD",
+            "USDE", "PYUSD", "BSC-USD", "STETH", "WSTETH",
+        }
+        crypto_added = 0
+        if max_crypto > 0:
+            try:
+                cg_params = CG_schemas.CoinMarketsParams(
+                    vs_currency="usd",
+                    per_page=max_crypto + 10,
+                    page=1,
+                )
+                coins = CG_router.coins_markets(cg_params)
+                for coin in coins:
+                    sym = (getattr(coin, "symbol", "") or "").strip().upper()
+                    if not sym or not sym.isalnum() or sym in stablecoins:
+                        continue
+                    pair = f"{sym}-USD"
+                    if pair not in discovered:
+                        discovered.append(pair)
+                        crypto_added += 1
+                    if crypto_added >= max_crypto:
+                        break
+                logger.info(f"[DataAcquisition] CoinGecko descubrió {crypto_added} criptoactivos.")
+            except Exception as e:
+                logger.warning(f"[DataAcquisition] No se pudo descubrir universo en CoinGecko: {e}")
+
+        return discovered
+
+    @staticmethod
+    def fetch_market_regime() -> Dict[str, Any]:
+        """
+        Recolecta señales cualitativas/macroeconómicas reales desde FMP, FRED y CoinGecko.
+        Cada fuente falla de forma aislada sin abortar las demás.
+        """
+        regime: Dict[str, Any] = {}
+        try:
+            sectors = DataAcquisitionService.fetch_sector_performance()
+            if sectors:
+                regime["sector_performance"] = sectors
+        except Exception as e:
+            logger.warning(f"[DataAcquisition] Sin sector_performance FMP: {e}")
+
+        try:
+            vix_df = DataAcquisitionService.fetch_macro_series("VIXCLS", limit=5)
+            if vix_df is not None and not vix_df.empty:
+                regime["latest_vix"] = round(float(vix_df.iloc[-1]["Value"]), 2)
+        except Exception as e:
+            logger.warning(f"[DataAcquisition] Sin serie FRED VIXCLS: {e}")
+
+        try:
+            dgs10_df = DataAcquisitionService.fetch_macro_series("DGS10", limit=5)
+            if dgs10_df is not None and not dgs10_df.empty:
+                regime["latest_treasury_10y"] = round(float(dgs10_df.iloc[-1]["Value"]), 2)
+        except Exception as e:
+            logger.warning(f"[DataAcquisition] Sin serie FRED DGS10: {e}")
+
+        try:
+            cg_global = CG_router.global_market()
+            if cg_global and cg_global.data:
+                regime["crypto_market_cap_change_24h"] = round(
+                    float(cg_global.data.market_cap_change_percentage_24h_usd), 2
+                )
+        except Exception as e:
+            logger.warning(f"[DataAcquisition] Sin CoinGecko global_market: {e}")
+
+        return regime

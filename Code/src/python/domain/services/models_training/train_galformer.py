@@ -77,11 +77,9 @@ class HybridLoss(nn.Module):
 
     def forward(self, pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
         mse_loss = self.mse(pred, target)
-        # Signos del cambio proyectado
-        pred_sign = torch.sign(pred)
-        target_sign = torch.sign(target)
-        directional_acc = torch.mean((pred_sign == target_sign).float())
-        dir_loss = 1.0 - directional_acc
+        # Aproximación diferenciable de precisión direccional mediante tanh
+        directional_alignment = torch.mean(torch.tanh(pred * 50.0) * torch.tanh(target * 50.0))
+        dir_loss = 0.5 * (1.0 - directional_alignment)
         return mse_loss + self.lambda_dir * dir_loss
 
 
@@ -195,4 +193,100 @@ class GalformerTrainer:
             logger.error(
                 f"[GalformerTrainer] Error entrenando Galformer para {ticker}: {e}"
             )
+            return None
+
+    def train_global(
+        self,
+        datasets: Dict[str, pd.DataFrame],
+        epochs: int = 10,
+        batch_size: int = 64,
+        lr: float = 0.001,
+        window_size: int = 20,
+        horizon: int = 5,
+    ) -> Optional[Path]:
+        """
+        Entrena un modelo Galformer global sobre las series temporales de todo el universo
+        descubierto para generalizar a cualquier activo del mercado.
+        """
+        try:
+            x_parts, y_parts = [], []
+            for ticker, df_clean in datasets.items():
+                if df_clean is None or len(df_clean) < window_size + horizon + 5:
+                    continue
+                prices = df_clean["Adj Close"].values
+                x_t, y_t = self.prepare_sliding_windows(prices, window_size, horizon)
+                if len(x_t) == 0:
+                    continue
+                valid_mask = np.isfinite(x_t).all(axis=(1, 2)) & np.isfinite(y_t).all(axis=1)
+                if valid_mask.any():
+                    x_parts.append(x_t[valid_mask])
+                    y_parts.append(y_t[valid_mask])
+
+            if not x_parts:
+                logger.warning("[GalformerTrainer] No hay ventanas suficientes para entrenar galformer_global.")
+                return None
+
+            X_all = np.concatenate(x_parts, axis=0)
+            Y_all = np.concatenate(y_parts, axis=0)
+            if len(X_all) < 20:
+                logger.warning(f"[GalformerTrainer] Ventanas insuficientes ({len(X_all)}) para galformer_global.")
+                return None
+
+            rng = np.random.default_rng(42)
+            perm = rng.permutation(len(X_all))
+            X_all, Y_all = X_all[perm], Y_all[perm]
+
+            split_idx = max(1, int(len(X_all) * 0.8))
+            X_train, Y_train = X_all[:split_idx], Y_all[:split_idx]
+            X_val, Y_val = X_all[split_idx:], Y_all[split_idx:]
+            if len(X_val) == 0:
+                X_val, Y_val = X_train, Y_train
+
+            train_loader = DataLoader(
+                TensorDataset(torch.from_numpy(X_train), torch.from_numpy(Y_train)),
+                batch_size=batch_size,
+                shuffle=True,
+            )
+            val_loader = DataLoader(
+                TensorDataset(torch.from_numpy(X_val), torch.from_numpy(Y_val)),
+                batch_size=batch_size,
+                shuffle=False,
+            )
+
+            model = PyTorchGalformer(input_dim=1, horizon=horizon).to(self.device)
+            criterion = HybridLoss(lambda_dir=0.3)
+            optimizer = torch.optim.Adam(model.parameters(), lr=lr)
+
+            best_val_loss = float("inf")
+            checkpoint_path = self.checkpoints_dir / "galformer_global.pt"
+
+            for _ in range(epochs):
+                model.train()
+                for batch_x, batch_y in train_loader:
+                    batch_x, batch_y = batch_x.to(self.device), batch_y.to(self.device)
+                    optimizer.zero_grad()
+                    out = model(batch_x)
+                    loss = criterion(out, batch_y)
+                    loss.backward()
+                    optimizer.step()
+
+                model.eval()
+                val_loss = 0.0
+                with torch.no_grad():
+                    for batch_x, batch_y in val_loader:
+                        batch_x, batch_y = batch_x.to(self.device), batch_y.to(self.device)
+                        out = model(batch_x)
+                        val_loss += criterion(out, batch_y).item()
+
+                val_loss /= max(len(val_loader), 1)
+                if val_loss <= best_val_loss:
+                    best_val_loss = val_loss
+                    torch.save(model.state_dict(), str(checkpoint_path))
+
+            logger.info(
+                f"[GalformerTrainer] galformer_global entrenado sobre {len(X_all)} ventanas de {len(x_parts)} activos."
+            )
+            return checkpoint_path
+        except Exception as e:
+            logger.error(f"[GalformerTrainer] Error entrenando galformer_global: {e}")
             return None

@@ -2,7 +2,7 @@ import { globalAppState } from '../state/AppState.js';
 
 /**
  * Controlador de Entrada (Primary Adapter): NotificationController
- * Gestiona el menú desplegable y acciones sobre notificaciones.
+ * Gestiona el centro de alertas de la sesión en el header.
  */
 export class NotificationController {
   /**
@@ -21,6 +21,17 @@ export class NotificationController {
     }
   }
 
+  async recordEvent({ ticker, title, desc }) {
+    try {
+      const notifications = await this.notifService.addNotification({ ticker, title, desc });
+      globalAppState.set({ notifications });
+      return notifications;
+    } catch (err) {
+      console.warn('No se pudo registrar el evento en notificaciones:', err);
+      return globalAppState.get().notifications || [];
+    }
+  }
+
   toggleMenu() {
     const current = globalAppState.get().isNotifMenuOpen;
     globalAppState.set({ isNotifMenuOpen: !current });
@@ -33,9 +44,13 @@ export class NotificationController {
     try {
       await this.notifService.clearNotifications();
       globalAppState.set({ notifications: [] });
-      globalAppState.showToast('Notificaciones marcadas como leídas.', 'success');
+      globalAppState.showToast('Notificaciones de la sesión limpiadas.', 'info', {
+        title: 'Notificaciones'
+      });
     } catch (err) {
-      globalAppState.showToast('Error al limpiar notificaciones', 'info');
+      globalAppState.showToast('No se pudieron limpiar las notificaciones.', 'error', {
+        title: 'Error'
+      });
     }
   }
 }

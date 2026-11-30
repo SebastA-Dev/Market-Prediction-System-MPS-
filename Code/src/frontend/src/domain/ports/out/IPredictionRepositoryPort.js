@@ -11,4 +11,21 @@ export class IPredictionRepositoryPort {
   async predictIntent(prompt, userId = null) {
     throw new Error('Método no implementado');
   }
+
+  /**
+   * @param {boolean} [forceRefresh]
+   * @returns {Promise<Object>}
+   */
+  async fetchIntentCatalog(forceRefresh = false) {
+    throw new Error('Método no implementado');
+  }
+
+  /**
+   * @param {string} prompt
+   * @param {string|null} [userId]
+   * @returns {Promise<Object>}
+   */
+  async classifyPrompt(prompt, userId = null) {
+    throw new Error('Método no implementado');
+  }
 }

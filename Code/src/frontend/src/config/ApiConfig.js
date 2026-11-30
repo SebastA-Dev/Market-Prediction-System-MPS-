@@ -13,6 +13,9 @@ export const ApiConfig = {
   endpoints: {
     // Python FastAPI Endpoints (UC-01, UC-02, RF-17 a RF-20)
     predictIntent: '/api/v1/predict/intent',
+    predictCatalog: '/api/v1/predict/catalog',
+    predictClassify: '/api/v1/predict/classify',
+    modelsStatus: '/api/v1/models/status',
     healthPython: '/health',
     
     // Java Micronaut Endpoints (UC-09a, UC-09b)
@@ -20,11 +23,12 @@ export const ApiConfig = {
     authMe: '/api/v1/auth/me',
     registerUser: '/api/v1/users',
     getPortfolio: '/api/v1/portfolio',
+    savePortfolioItem: '/api/v1/portfolio',
     deletePortfolioItem: (ticker) => `/api/v1/portfolio/${encodeURIComponent(ticker)}`,
   },
 
   timeouts: {
-    predict: 15000, // 15s para inferencia de modelos ML
+    predict: 30000, // 30s para adquisición OHLCV + inferencia de modelos ML
     auth: 8000,
     standard: 5000
   }

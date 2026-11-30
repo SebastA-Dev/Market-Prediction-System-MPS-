@@ -51,10 +51,18 @@ export class HttpClient {
       }
 
       if (!response.ok) {
-        const errorDetail = data?.detail || data?.message || (typeof data === 'string' ? data : `Error HTTP ${response.status}`);
+        const details = Array.isArray(data?.details) ? data.details : null;
+        const baseDetail = data?.detail || data?.message || (typeof data === 'string' && data.trim() ? data : `Error HTTP ${response.status}`);
+        const errorDetail = details && details.length > 0 ? `${baseDetail}: ${details.join(' ')}` : baseDetail;
         const error = new Error(errorDetail);
         error.status = response.status;
         error.data = data;
+        error.details = details;
+
+        const hasAuthHeader = Boolean(headers['Authorization'] || headers['authorization']);
+        if (response.status === 401 && hasAuthHeader && typeof window !== 'undefined' && typeof CustomEvent !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('mps:session-expired'));
+        }
         throw error;
       }
 
@@ -65,6 +73,12 @@ export class HttpClient {
         const timeoutError = new Error(`Tiempo de espera agotado (${timeout / 1000}s) al conectar con el servidor.`);
         timeoutError.status = 408;
         throw timeoutError;
+      }
+      if (err instanceof TypeError || (typeof err.message === 'string' && err.message.includes('Failed to fetch'))) {
+        const networkError = new Error('No se pudo conectar con el servidor. Verifica que los servicios estén activos e intenta nuevamente.');
+        networkError.status = 0;
+        networkError.isNetworkError = true;
+        throw networkError;
       }
       throw err;
     }

@@ -175,6 +175,68 @@ export class ChartManager {
 
     this.activeCharts.set(canvasId, chart);
   }
+
+  /**
+   * Renderiza el gráfico real de distribución porcentual de capital (allocation_chart / recommendations).
+   * @param {string} canvasId
+   * @param {string[]} labels
+   * @param {number[]} weightsPct
+   * @param {number[]} amountsUsd
+   */
+  renderAllocationChart(canvasId, labels, weightsPct, amountsUsd) {
+    this.destroy(canvasId);
+    if (typeof document === 'undefined' || typeof Chart === 'undefined') return;
+    const canvas = document.getElementById(canvasId);
+    if (!canvas || !Array.isArray(labels) || labels.length === 0) return;
+
+    const colors = ['#10B981', '#6366F1', '#06B6D4', '#F59E0B', '#EC4899', '#8B5CF6'];
+
+    const chart = new Chart(canvas.getContext('2d'), {
+      type: 'bar',
+      data: {
+        labels,
+        datasets: [{
+          label: 'Asignación (%)',
+          data: weightsPct,
+          backgroundColor: labels.map((_, i) => colors[i % colors.length]),
+          borderRadius: 8
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: {
+          legend: { display: false },
+          tooltip: {
+            callbacks: {
+              label: (ctx) => {
+                const idx = ctx.dataIndex;
+                const usd = amountsUsd[idx] ?? 0;
+                return ` ${ctx.raw}% ($${Number(usd).toLocaleString()} USD)`;
+              }
+            }
+          }
+        },
+        scales: {
+          y: {
+            beginAtZero: true,
+            max: 100,
+            grid: { color: 'rgba(255,255,255,0.05)' },
+            ticks: {
+              color: '#9CA3AF',
+              callback: (v) => `${v}%`
+            }
+          },
+          x: {
+            grid: { display: false },
+            ticks: { color: '#F9FAFB', font: { weight: 'bold' } }
+          }
+        }
+      }
+    });
+
+    this.activeCharts.set(canvasId, chart);
+  }
 }
 
 export const chartManager = new ChartManager();

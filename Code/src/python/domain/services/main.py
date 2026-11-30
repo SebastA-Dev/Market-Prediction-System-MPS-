@@ -37,20 +37,8 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 from domain.models.market import (
     IntentPredictionLog,
     IntentType,
-    MarketSignalPayload,
-    MarketTickDocument,
     SignalType,
 )
-
-from infrastructure.api.routers import (
-    CoinGecko as cg,
-    Finnhub as fn,
-    FMP as f,
-    FRED as fr,
-    Polygon as p,
-    YahooFinance as yf,
-)
-from infrastructure.api.errors import UPSTREAM_ERROR_RESPONSES
 from domain.services.data_binarization.qlib_bin_dump import (
     QlibBinaryDumpService,
 )
@@ -59,6 +47,12 @@ from domain.services.data_cleaning.clean_market_data import (
 )
 from domain.services.data_cleaning.data_acquisition import (
     DataAcquisitionService,
+)
+from domain.services.inference.intent_catalog_service import (
+    IntentCatalogService,
+)
+from domain.services.inference.qualitative_analyzer import (
+    QualitativeSentimentService,
 )
 from domain.services.inference.risk_management import (
     RiskManagementService,
@@ -80,6 +74,25 @@ from domain.services.storage.mongo_repository import (
     MongoMarketRepository,
 )
 from domain.services.storage.redis_publisher import RedisSignalPublisher
+from infrastructure.api.errors import UPSTREAM_ERROR_RESPONSES
+from infrastructure.api.routers import (
+    FMP as f,
+)
+from infrastructure.api.routers import (
+    FRED as fr,
+)
+from infrastructure.api.routers import (
+    CoinGecko as cg,
+)
+from infrastructure.api.routers import (
+    Finnhub as fn,
+)
+from infrastructure.api.routers import (
+    Polygon as p,
+)
+from infrastructure.api.routers import (
+    YahooFinance as yf,
+)
 
 # Configuración de rutas
 BASE_DIR = Path(__file__).resolve().parent
@@ -90,6 +103,8 @@ QLIB_DATA_DIR = BASE_DIR / "Qlib" / "qlib_data"
 mongo_repo = MongoMarketRepository()
 redis_pub = RedisSignalPublisher()
 signal_engine = SignalGenerationEngine(checkpoints_dir=CHECKPOINTS_DIR)
+qualitative_service = QualitativeSentimentService()
+intent_catalog_service = IntentCatalogService(checkpoints_dir=CHECKPOINTS_DIR)
 qlib_dump_service = QlibBinaryDumpService(qlib_dir=QLIB_DATA_DIR)
 
 
@@ -101,10 +116,12 @@ async def lifespan(app: FastAPI):
     redis_pub.connect()
     CHECKPOINTS_DIR.mkdir(parents=True, exist_ok=True)
     QLIB_DATA_DIR.mkdir(parents=True, exist_ok=True)
+    intent_catalog_service.warm_cache_async()
     yield
     logger.info(
         "[MPS Domain Service] Apagando servicio de forma ordenada (Graceful Shutdown)."
     )
+    mongo_repo.close()
 
 
 app = FastAPI(
@@ -162,18 +179,23 @@ class IntentResponse(BaseModel):
 
 
 class PipelineRunRequest(BaseModel):
-    tickers: List[str] = Field(
-        default_factory=lambda: ["AAPL", "MSFT", "NVDA", "BTC-USD"],
-        min_length=1,
-        max_length=20,
+    tickers: Optional[List[str]] = Field(
+        default=None,
+        max_length=100,
     )
-    range_str: str = Field(default="1y")
-    epochs: int = Field(default=3, ge=1, le=100)
+    max_stocks: int = Field(default=12, ge=1, le=50)
+    max_crypto: int = Field(default=5, ge=0, le=30)
+    range_str: str = Field(default="6mo")
+    epochs: int = Field(default=4, ge=1, le=100)
 
     @field_validator("tickers")
     @classmethod
-    def normalize_tickers(cls, tickers: List[str]) -> List[str]:
-        normalized = [ticker.strip().upper() for ticker in tickers]
+    def normalize_tickers(cls, tickers: Optional[List[str]]) -> Optional[List[str]]:
+        if tickers is None:
+            return None
+        normalized = [ticker.strip().upper() for ticker in tickers if ticker and ticker.strip()]
+        if not normalized:
+            return None
         if any(
             not re.fullmatch(r"[A-Z0-9.^=_-]{1,20}", ticker) for ticker in normalized
         ):
@@ -192,80 +214,26 @@ class PipelineRunResponse(BaseModel):
 
 
 # ==============================================================================
-# Utilidades de Clasificación de Lenguaje Natural (RF-17 a RF-20)
+# Catálogo Dinámico y Clasificación de Lenguaje Natural (RF-17 a RF-20)
 # ==============================================================================
 
 
-def parse_and_classify_intent(
-    prompt: str,
-) -> tuple[IntentType, Optional[float], Optional[str], Optional[str]]:
+@app.get("/api/v1/predict/catalog", tags=["Predict"])
+def get_intent_catalog(force_refresh: bool = Query(False)):
     """
-    Clasifica la consulta del usuario en INTENT_MACRO, INTENT_SECTORIAL o INTENT_ACTIVO
-    y extrae el monto, sector o ticker correspondiente.
+    Retorna el catálogo dinámico de sectores, industrias y activos desde endpoints reales
+    (FMP, CoinGecko, Yahoo Finance) para caché local del usuario y análisis de texto rápido.
     """
-    clean_p = prompt.strip().lower()
+    return intent_catalog_service.get_catalog(force_refresh=force_refresh)
 
-    # Extraer monto
-    amount_match = re.search(r"(\$?\s*\d+[\d,]*(\.\d+)?)", clean_p)
-    amount = None
-    if amount_match:
-        try:
-            raw_amt = amount_match.group(1).replace("$", "").replace(",", "").strip()
-            amount = float(raw_amt)
-        except Exception:
-            amount = None
 
-    # Detectar activos individuales específicos
-    known_tickers = {
-        "apple": "AAPL",
-        "aapl": "AAPL",
-        "microsoft": "MSFT",
-        "msft": "MSFT",
-        "nvidia": "NVDA",
-        "nvda": "NVDA",
-        "bitcoin": "BTC-USD",
-        "btc": "BTC-USD",
-        "sp500": "GSPC",
-        "s&p500": "GSPC",
-        "nasdaq": "IXIC",
-        "ixic": "IXIC",
-    }
-    for name, sym in known_tickers.items():
-        if name in clean_p:
-            return IntentType.INTENT_ACTIVO, amount, None, sym
-
-    # Detectar sectores específicos
-    known_sectors = [
-        "tecnología",
-        "technology",
-        "tech",
-        "energía",
-        "energy",
-        "finanzas",
-        "financial",
-        "banca",
-        "salud",
-        "healthcare",
-        "consumo",
-        "consumer",
-    ]
-    for sec in known_sectors:
-        if sec in clean_p:
-            return IntentType.INTENT_SECTORIAL, amount, sec.capitalize(), None
-
-    # Por descarte: Si contiene monto general o palabras macro
-    if (
-        amount is not None
-        or "invertir" in clean_p
-        or "portafolio" in clean_p
-        or "diversificar" in clean_p
-    ):
-        return IntentType.INTENT_MACRO, amount, None, None
-
-    # No clasificado
-    raise ValueError(
-        "Prompt no interpretable en las categorías de intención soportadas."
-    )
+@app.post("/api/v1/predict/classify", tags=["Predict"])
+def classify_intent_prompt(req: IntentRequest):
+    """
+    Analiza y cataloga un prompt en tiempo real (General / Sectorial / Específico)
+    sin ejecutar todavía el pipeline cuantitativo pesado.
+    """
+    return intent_catalog_service.analyze_prompt(req.prompt, allow_live_search=True)
 
 
 # ==============================================================================
@@ -282,6 +250,33 @@ def health_check():
     }
 
 
+@app.get("/api/v1/models/status", tags=["Models"])
+def get_models_status():
+    """Informa qué checkpoints entrenados existen para inferencia real de MASTER y Galformer."""
+    CHECKPOINTS_DIR.mkdir(parents=True, exist_ok=True)
+    master_trained = (CHECKPOINTS_DIR / "master_global.pt").is_file()
+    galformer_global_trained = (CHECKPOINTS_DIR / "galformer_global.pt").is_file()
+    galformer_tickers = sorted(
+        p.stem.removeprefix("galformer_").upper()
+        for p in CHECKPOINTS_DIR.glob("galformer_*.pt")
+        if p.is_file() and p.name != "galformer_global.pt"
+    )
+    total_checkpoints = (
+        (1 if master_trained else 0)
+        + (1 if galformer_global_trained else 0)
+        + len(galformer_tickers)
+    )
+    return {
+        "checkpoints_dir": str(CHECKPOINTS_DIR),
+        "master_trained": master_trained,
+        "galformer_global_trained": galformer_global_trained,
+        "galformer_tickers": galformer_tickers,
+        "total_checkpoints": total_checkpoints,
+        "ready_for_trained_inference": master_trained
+        and (galformer_global_trained or len(galformer_tickers) > 0),
+    }
+
+
 @app.post("/api/v1/predict/intent", response_model=IntentResponse)
 def predict_intent(req: IntentRequest):
     """
@@ -290,54 +285,83 @@ def predict_intent(req: IntentRequest):
     y retorna la estructura de recomendación con descargo estadístico legal.
     """
     start_time = time.time()
-    try:
-        intent_type, parsed_amount, parsed_sector, parsed_ticker = (
-            parse_and_classify_intent(req.prompt)
-        )
-    except ValueError:
+    analysis = intent_catalog_service.analyze_prompt(req.prompt, allow_live_search=True)
+    if not analysis.get("valid") or not analysis.get("classified_intent"):
         # RF-20: Solicitar aclaración sin generar error 500
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="No pudimos interpretar su intención de inversión. Por favor especifique un monto (ej: 10000), un sector (ej: Tecnología) o un activo concreto (ej: Apple).",
+            detail=analysis.get("summary")
+            or "No pudimos interpretar su intención de inversión. Por favor especifique un monto (ej: 10000), un sector (ej: Tecnología) o un activo concreto (ej: Apple).",
         )
 
-    # Determinar universo de activos a evaluar
-    if intent_type == IntentType.INTENT_ACTIVO and parsed_ticker:
-        target_tickers = [parsed_ticker]
-    elif intent_type == IntentType.INTENT_SECTORIAL:
-        target_tickers = ["NVDA", "AAPL", "MSFT"]
-    else:  # INTENT_MACRO
-        target_tickers = ["AAPL", "MSFT", "NVDA", "BTC-USD"]
+    intent_type = IntentType(analysis["classified_intent"])
+    parsed_amount = analysis.get("parsed_amount")
+    parsed_sector = analysis.get("parsed_sector")
+    parsed_ticker = analysis.get("parsed_ticker")
+    target_tickers = analysis.get("target_tickers") or []
 
+    if not target_tickers and parsed_ticker:
+        target_tickers = [parsed_ticker]
+    if not target_tickers:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No se encontraron activos representativos para la consulta ingresada.",
+        )
+
+    macro_info = qualitative_service.get_macro_context(
+        intent_type_str=intent_type.value,
+        parsed_sector=parsed_sector,
+    )
     recommendations: List[AssetRecommendation] = []
+    conviction_scores: List[float] = []
     allocation_chart: Dict[str, float] = {}
-    n_assets = len(target_tickers)
-    weight_each = round(100.0 / n_assets, 2)
 
     for sym in target_tickers:
-        # 1. Adquisición desde infraestructura
-        df_raw = DataAcquisitionService.fetch_yahoo_ohlcv(
-            sym, range_str="6mo", interval="1d"
-        )
+        # 1. Adquisición desde infraestructura con fallback seguro
+        df_raw = None
+        try:
+            df_raw = DataAcquisitionService.fetch_yahoo_ohlcv(
+                sym, range_str="6mo", interval="1d"
+            )
+        except HTTPException as exc:
+            logger.warning(f"[PredictIntent] Fallo Yahoo Finance para {sym}: {exc.detail}")
+
         if df_raw is None or df_raw.empty:
-            # Fallback en caso de activo de respaldo
-            df_raw = DataAcquisitionService.fetch_polygon_ohlcv(sym)
+            try:
+                df_raw = DataAcquisitionService.fetch_polygon_ohlcv(sym)
+            except HTTPException as exc:
+                logger.warning(f"[PredictIntent] Fallo Polygon para {sym}: {exc.detail}")
+
+        if df_raw is None or df_raw.empty:
+            continue
 
         is_valid, df_clean, msg = DataCleaningService.clean_ohlcv_dataframe(
             df_raw, ticker=sym  # ty: ignore[invalid-argument-type]
         )  # ty: ignore[invalid-argument-type]
         if not is_valid:
+            logger.info(f"[PredictIntent] Ticker {sym} omitido tras limpieza: {msg}")
             continue
 
-        # 3. Inferencia de modelos cuantitativos
+        # 2. Enriquecimiento cualitativo y de sentimiento en vivo
+        current_price = float(df_clean.iloc[-1]["Close"])
+        qual_info = qualitative_service.analyze_asset(
+            ticker=sym,
+            current_price=current_price,
+            macro_modifier=macro_info["macro_modifier"],
+        )
+
+        # 3. Inferencia de modelos cuantitativos modulada por señal cualitativa
         doc, signal_payload = signal_engine.process_tick(
-            ticker=sym, df_clean=df_clean, sector=parsed_sector
+            ticker=sym,
+            df_clean=df_clean,
+            sector=parsed_sector,
+            qualitative_score=qual_info["qualitative_score"],
         )
 
         # 4. Persistencia append-only en MongoDB (RF-15, RF-16)
         mongo_repo.insert_tick_document(doc)
 
-        # 5. Publicar en Redis si la señal es significativa (RF-13)
+        # 5. Publicar en Redis si la señal es significativa y Redis está habilitado (RF-13)
         if signal_payload:
             redis_pub.publish_signal(signal_payload)
 
@@ -347,28 +371,63 @@ def predict_intent(req: IntentRequest):
             df_clean=df_clean,
             signal=doc.statistical_validation.final_signal,
         )
+        full_explanation = (
+            f"{explanation} {qual_info['summary']}"
+            if qual_info.get("summary")
+            else explanation
+        )
+
+        sig_val = doc.statistical_validation.final_signal
+        z_abs = min(abs(float(doc.statistical_validation.z_score)), 3.0)
+        if sig_val == SignalType.BUY:
+            base_conv = 1.6
+            z_adj = 0.25 * z_abs
+        elif sig_val == SignalType.SELL:
+            base_conv = 0.5
+            z_adj = -0.125 * z_abs
+        else:
+            base_conv = 1.0
+            z_adj = 0.15 * z_abs
+        conv_score = max(0.25, base_conv + z_adj + 0.35 * qual_info["qualitative_score"])
+        conviction_scores.append(conv_score)
 
         recommendations.append(
             AssetRecommendation(
                 ticker=sym,
                 price=doc.raw_data.price,
-                signal=doc.statistical_validation.final_signal,
+                signal=sig_val,
                 z_score=doc.statistical_validation.z_score,
                 p_value=doc.statistical_validation.p_value,
-                weight_pct=weight_each,
+                weight_pct=0.0,
                 stop_loss=stop_l,
                 take_profit=take_p,
-                explanation=explanation,
+                explanation=full_explanation,
             )
         )
-        allocation_chart[sym] = weight_each
 
-    # Si la suma no es exactamente 100%, ajustar el último
-    if allocation_chart:
+    if not recommendations:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="No se pudieron obtener datos de mercado suficientes para generar la recomendación en este momento. Intenta nuevamente.",
+        )
+
+    # Distribuir pesos proporcionales a la convicción estadística y cualitativa (suma exacta = 100%)
+    if len(recommendations) == 1:
+        recommendations[0].weight_pct = 100.0
+        allocation_chart[recommendations[0].ticker] = 100.0
+    else:
+        total_conv = sum(conviction_scores) or float(len(recommendations))
+        for rec, conv in zip(recommendations, conviction_scores):
+            weight = round((conv / total_conv) * 100.0, 2)
+            rec.weight_pct = weight
+            allocation_chart[rec.ticker] = weight
+
         total_w = sum(allocation_chart.values())
         diff = round(100.0 - total_w, 2)
-        first_key = list(allocation_chart.keys())[0]
-        allocation_chart[first_key] = round(allocation_chart[first_key] + diff, 2)
+        if diff != 0:
+            max_rec = max(recommendations, key=lambda r: r.weight_pct)
+            max_rec.weight_pct = round(max_rec.weight_pct + diff, 2)
+            allocation_chart[max_rec.ticker] = max_rec.weight_pct
 
     exec_time = int((time.time() - start_time) * 1000)
 
@@ -392,8 +451,7 @@ def predict_intent(req: IntentRequest):
     )
 
     macro_context = (
-        "El entorno macroeconómico actual refleja estabilidad en los índices de volatilidad "
-        "con dinámicas sectoriales condicionadas por tasas de interés y retornos tecnológicos."
+        macro_info["macro_text"]
         if intent_type in (IntentType.INTENT_MACRO, IntentType.INTENT_SECTORIAL)
         else None
     )
@@ -446,6 +504,8 @@ def acquire_and_process_pipeline(
     """
     results: Dict[str, Dict[str, Any]] = {}
     cleaned_datasets = {}
+    clean_dfs_by_ticker: Dict[str, Any] = {}
+    master_dates: List[str] = []
     master_features: List[np.ndarray] = []
     master_labels: List[np.ndarray] = []
     galformer_trainer = GalformerTrainer(CHECKPOINTS_DIR)
@@ -453,7 +513,22 @@ def acquire_and_process_pipeline(
     provider_errors: List[HTTPException] = []
     trained_model_count = 0
 
-    for ticker in req.tickers:
+    target_tickers = req.tickers
+    if not target_tickers:
+        target_tickers = DataAcquisitionService.discover_universe(
+            max_stocks=req.max_stocks,
+            max_crypto=req.max_crypto,
+        )
+    if not target_tickers:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="No se pudieron descubrir activos desde FMP, Finnhub ni CoinGecko. Verifica las API keys.",
+        )
+
+    # Contexto cualitativo / macroeconómico real (FMP sectores + FRED VIX/10Y + CoinGecko global)
+    qualitative_context: Dict[str, Any] = DataAcquisitionService.fetch_market_regime()
+
+    for ticker in target_tickers:
         logger.info(f"[Pipeline] Adquiriendo datos para {ticker}...")
         df_raw = None
         source = None
@@ -509,9 +584,10 @@ def acquire_and_process_pipeline(
             }
             continue
 
-        # Formato para Qlib
+        # Formato para Qlib y colección global
         df_qlib = DataCleaningService.format_for_qlib(df_clean)
         cleaned_datasets[ticker] = df_qlib
+        clean_dfs_by_ticker[ticker] = df_clean
 
         # Inferencia y validación
         doc, sig_payload = signal_engine.process_tick(ticker=ticker, df_clean=df_clean)
@@ -538,6 +614,9 @@ def acquire_and_process_pipeline(
             labels = np.where(targets > 0.005, 2, np.where(targets < -0.005, 0, 1))
             valid_rows = np.isfinite(features).all(axis=1) & np.isfinite(targets)
             if valid_rows.any():
+                target_series = df_clean["Close"].pct_change(5).shift(-5)
+                aligned_dates = df_clean.loc[~target_series.isna(), "Date"].dt.strftime("%Y-%m-%d").values
+                master_dates.extend(aligned_dates[valid_rows].tolist())
                 master_features.append(features[valid_rows].astype(np.float32))
                 master_labels.append(labels[valid_rows].astype(np.int64))
 
@@ -555,20 +634,55 @@ def acquire_and_process_pipeline(
         }
 
     model_training: Dict[str, Any] = {
+        "discovered_tickers_count": len(target_tickers),
+        "qualitative_context": qualitative_context,
         "galformer": {
             "trained_count": sum(
                 result.get("galformer", {}).get("status") == "TRAINED"
                 for result in results.values()
             )
         },
+        "galformer_global": {"status": "SKIPPED", "reason": "No hay datos de entrenamiento"},
         "master": {"status": "SKIPPED", "reason": "No hay datos de entrenamiento"},
         "alpha_factors": {"status": "PREPARED" if master_features else "SKIPPED"},
     }
+
+    if clean_dfs_by_ticker:
+        global_gal_ckpt = galformer_trainer.train_global(
+            datasets=clean_dfs_by_ticker,
+            epochs=req.epochs,
+        )
+        if global_gal_ckpt:
+            trained_model_count += 1
+            signal_engine.clear_model_cache()
+            model_training["galformer_global"] = {
+                "status": "TRAINED",
+                "checkpoint": global_gal_ckpt.name,
+                "assets_used": len(clean_dfs_by_ticker),
+            }
+        else:
+            model_training["galformer_global"] = {
+                "status": "FAILED",
+                "reason": "GalformerTrainer.train_global no pudo guardar un checkpoint; revisar logs",
+            }
+
     if master_features:
         X_factors = np.concatenate(master_features)
         Y_labels = np.concatenate(master_labels)
-        market_mean = X_factors.mean(axis=0, keepdims=True)
-        X_market = np.repeat(market_mean, len(X_factors), axis=0)
+
+        # Construir vector de contexto de mercado real por fecha (media cross-asset diaria)
+        date_buckets: Dict[str, List[np.ndarray]] = {}
+        for d_str, feat_row in zip(master_dates, X_factors):
+            date_buckets.setdefault(d_str, []).append(feat_row)
+        date_market_mean = {
+            d_str: np.mean(rows, axis=0).astype(np.float32)
+            for d_str, rows in date_buckets.items()
+        }
+        X_market = np.array(
+            [date_market_mean[d_str] for d_str in master_dates],
+            dtype=np.float32,
+        )
+
         master_checkpoint = MASTERTrainer(CHECKPOINTS_DIR).train(
             X_factors=X_factors,
             X_market=X_market,
@@ -616,7 +730,7 @@ def acquire_and_process_pipeline(
         )
 
     run_status = "SUCCESS"
-    if processed_count < len(req.tickers) or trained_model_count == 0:
+    if processed_count < len(target_tickers) or trained_model_count == 0:
         run_status = "PARTIAL"
         response.status_code = status.HTTP_207_MULTI_STATUS
     return PipelineRunResponse(
@@ -632,7 +746,7 @@ def main():
     """Punto de entrada de consola para iniciar el servidor de servicios analíticos."""
     port = int(os.getenv("PORT", "8000"))
     logger.info(f"Iniciando servidor MPS en http://0.0.0.0:{port}")
-    uvicorn.run("src.domain.services.main:app", host="0.0.0.0", port=port, reload=True)
+    uvicorn.run("domain.services.main:app", host="0.0.0.0", port=port, reload=True)
 
 
 if __name__ == "__main__":

@@ -64,4 +64,30 @@ export class FastApiPredictionAdapter extends IPredictionRepositoryPort {
       rawPrompt: prompt
     });
   }
+
+  /**
+   * Obtiene el catálogo dinámico de sectores, industrias y activos desde GET /api/v1/predict/catalog.
+   * @param {boolean} [forceRefresh]
+   * @returns {Promise<Object>}
+   */
+  async fetchIntentCatalog(forceRefresh = false) {
+    const query = forceRefresh ? '?force_refresh=true' : '';
+    return await this.http.get(`${ApiConfig.endpoints.predictCatalog}${query}`, {
+      timeout: ApiConfig.timeouts.standard
+    });
+  }
+
+  /**
+   * Clasifica el texto del prompt vía POST /api/v1/predict/classify.
+   * @param {string} prompt
+   * @param {string|null} [userId]
+   * @returns {Promise<Object>}
+   */
+  async classifyPrompt(prompt, userId = null) {
+    return await this.http.post(
+      ApiConfig.endpoints.predictClassify,
+      { prompt, user_id: userId || undefined },
+      { timeout: ApiConfig.timeouts.standard }
+    );
+  }
 }

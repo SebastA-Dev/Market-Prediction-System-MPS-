@@ -1,11 +1,12 @@
 package com.mps.infrastructure.adapters.outbound.persistence.repository;
 
-import com.mps.infrastructure.adapters.outbound.persistence.entity.UserEntity;
-import io.micronaut.data.annotation.Repository;
-import io.micronaut.data.repository.CrudRepository;
-
 import java.util.Optional;
 import java.util.UUID;
+
+import com.mps.infrastructure.adapters.outbound.persistence.entity.UserEntity;
+
+import io.micronaut.data.annotation.Repository;
+import io.micronaut.data.repository.CrudRepository;
 
 /**
  * Repositorio Micronaut Data para la entidad UserEntity.

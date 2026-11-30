@@ -28,11 +28,22 @@ class MongoMarketRepository:
     COLLECTION_TICKS = "market_ticks_and_features"
     COLLECTION_INTENTS = "INTENT_PREDICTION_LOG"
 
-    def __init__(self, uri: Optional[str] = None, db_name: str = "mps_market_db"):
+    def __init__(self, uri: Optional[str] = None, db_name: Optional[str] = None):
         self.uri = uri or os.getenv("MONGO_URI", "mongodb://localhost:27017")
-        self.db_name = db_name
+        self.db_name = db_name or os.getenv("MONGO_DB", "mps_market_db")
         self._client: Optional[MongoClient] = None
         self._db = None
+
+    def close(self):
+        """Cierra la conexión con MongoDB de forma ordenada."""
+        if self._client is not None:
+            try:
+                self._client.close()
+            except Exception as e:
+                logger.warning(f"[MongoRepository] Error cerrando conexión MongoDB: {e}")
+            finally:
+                self._client = None
+                self._db = None
 
     def connect(self):
         """Inicializa la conexión y crea los índices requeridos."""
@@ -51,6 +62,7 @@ class MongoMarketRepository:
             logger.info(f"[MongoRepository] Conectado a MongoDB ({self.db_name}) e índices verificados.")
         except Exception as e:
             logger.warning(f"[MongoRepository] Modo offline o MongoDB no disponible ({e}). Operando con fallback local.")
+            self.close()
 
     def insert_tick_document(self, doc: MarketTickDocument) -> bool:
         """

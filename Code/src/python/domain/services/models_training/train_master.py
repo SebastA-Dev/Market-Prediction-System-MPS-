@@ -19,27 +19,21 @@ from torch.utils.data import DataLoader, TensorDataset
 
 class MarketGuidedAttention(nn.Module):
     """
-    Capa de atención guiada por el mercado.
-    Pondera las características del activo individual con el vector de contexto sectorial/macro.
+    Compuerta de modulación guiada por el mercado (feature-wise gating).
+    Pondera las características del activo individual en función del contexto agregado del mercado.
     """
 
     def __init__(self, d_model: int):
         super().__init__()
-        self.query = nn.Linear(d_model, d_model)
-        self.key = nn.Linear(d_model, d_model)
-        self.value = nn.Linear(d_model, d_model)
-        self.scale = np.sqrt(d_model)
+        self.gate_proj = nn.Linear(d_model * 2, d_model)
+        self.context_proj = nn.Linear(d_model, d_model)
 
     def forward(self, asset_feat: torch.Tensor, market_context: torch.Tensor) -> torch.Tensor:
         # asset_feat: [batch, d_model], market_context: [batch, d_model]
-        q = self.query(asset_feat).unsqueeze(1)
-        k = self.key(market_context).unsqueeze(1)
-        v = self.value(market_context).unsqueeze(1)
-
-        scores = torch.bmm(q, k.transpose(1, 2)) / self.scale
-        attn = torch.softmax(scores, dim=-1)
-        context = torch.bmm(attn, v).squeeze(1)
-        return asset_feat + context
+        combined = torch.cat([asset_feat, market_context], dim=-1)
+        gate = torch.sigmoid(self.gate_proj(combined))
+        context = torch.tanh(self.context_proj(market_context))
+        return asset_feat + gate * context
 
 
 class PyTorchMASTER(nn.Module):

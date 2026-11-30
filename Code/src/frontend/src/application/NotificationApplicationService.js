@@ -1,9 +1,12 @@
 import { INotificationsUseCase } from '../domain/ports/in/INotificationsUseCases.js';
 import { Notification } from '../domain/models/Notification.js';
 
+const NOTIFICATIONS_STORAGE_KEY = 'mps_notifications_cache';
+const MAX_SESSION_NOTIFICATIONS = 15;
+
 /**
  * Servicio de Aplicación: NotificationApplicationService
- * Gestiona la carga y actualización de notificaciones del sistema.
+ * Gestiona alertas reales generadas durante la sesión (sin mocks por defecto).
  */
 export class NotificationApplicationService extends INotificationsUseCase {
   /**
@@ -17,64 +20,41 @@ export class NotificationApplicationService extends INotificationsUseCase {
   }
 
   async getNotifications() {
-    const token = this.storagePort.getItem('mps_auth_token');
-    if (token) {
-      try {
-        return await this.notificationRepository.fetchNotifications(token);
-      } catch (err) {
-        console.info('Notificaciones remotas no disponibles aún:', err.message);
-      }
+    const cached = this.storagePort.getItem(NOTIFICATIONS_STORAGE_KEY);
+    if (!cached) {
+      return [];
     }
 
-    const cached = this.storagePort.getItem('mps_notifications_cache');
-    if (cached) {
-      try {
-        const raw = JSON.parse(cached);
-        return raw.map(n => new Notification(n));
-      } catch (e) {
-        // Fallback
-      }
+    try {
+      const raw = JSON.parse(cached);
+      if (!Array.isArray(raw)) return [];
+      return raw.map(n => new Notification(n));
+    } catch (e) {
+      this.storagePort.removeItem(NOTIFICATIONS_STORAGE_KEY);
+      return [];
     }
+  }
 
-    const defaults = [
-      new Notification({
-        id: 1,
-        ticker: 'META',
-        title: 'Aumento de FCF Yield',
-        desc: 'Meta Platforms reportó incremento de Flujo Libre a 4.9%.',
-        time: 'Hace 2 horas',
-        read: false
-      }),
-      new Notification({
-        id: 2,
-        ticker: 'AAPL',
-        title: 'Confirmación de Dividendo',
-        desc: 'Apple confirmó pago trimestral de $0.25/acción.',
-        time: 'Hace 5 horas',
-        read: false
-      }),
-      new Notification({
-        id: 3,
-        ticker: 'BIL',
-        title: 'Interés acumulado',
-        desc: 'Rendimiento T-Bill acreditado en tasa anual de 5.15%.',
-        time: 'Ayer',
-        read: false
-      })
-    ];
-    this.storagePort.setItem('mps_notifications_cache', JSON.stringify(defaults));
-    return defaults;
+  async addNotification({ ticker = 'SYS', title, desc, read = false }) {
+    const existing = await this.getNotifications();
+    const now = new Date();
+    const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+    const entry = new Notification({
+      id: Date.now() + Math.random(),
+      ticker: String(ticker || 'SYS').toUpperCase(),
+      title: title || 'Evento del sistema',
+      desc: desc || '',
+      time: timeStr,
+      read
+    });
+
+    const updated = [entry, ...existing].slice(0, MAX_SESSION_NOTIFICATIONS);
+    this.storagePort.setItem(NOTIFICATIONS_STORAGE_KEY, JSON.stringify(updated));
+    return updated;
   }
 
   async clearNotifications() {
-    const token = this.storagePort.getItem('mps_auth_token');
-    if (token) {
-      try {
-        await this.notificationRepository.clearNotifications(token);
-      } catch (e) {
-        // Ignorar
-      }
-    }
-    this.storagePort.setItem('mps_notifications_cache', JSON.stringify([]));
+    this.storagePort.setItem(NOTIFICATIONS_STORAGE_KEY, JSON.stringify([]));
   }
 }

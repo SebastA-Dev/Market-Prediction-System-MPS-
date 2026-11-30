@@ -56,6 +56,7 @@ export class AuthApplicationService extends IAuthUseCase {
     } catch (error) {
       this.storagePort.removeItem('mps_auth_token');
       this.storagePort.removeItem('mps_user_profile');
+      this.storagePort.removeItem('mps_portfolio_cache');
       console.warn('Token expirado o inválido; sesión cerrada:', error.message);
       return this.guestUser();
     }
@@ -90,5 +91,7 @@ export class AuthApplicationService extends IAuthUseCase {
   logout() {
     this.storagePort.removeItem('mps_auth_token');
     this.storagePort.removeItem('mps_user_profile');
+    this.storagePort.removeItem('mps_portfolio_cache');
+    this.storagePort.removeItem('mps_notifications_cache');
   }
 }

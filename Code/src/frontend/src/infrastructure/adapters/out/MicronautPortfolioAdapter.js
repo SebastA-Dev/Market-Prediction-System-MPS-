@@ -70,38 +70,41 @@ export class MicronautPortfolioAdapter extends IPortfolioRepositoryPort {
 
   /**
    * Registra una nueva inversión o activo para seguimiento en el portafolio del usuario.
-   * Estructura preparada bajo arquitectura hexagonal para la posterior integración con el backend.
-   * 
-   * Método HTTP esperado: POST
-   * Propósito: Persistir un nuevo activo en user_configuration para el usuario autenticado (UC-09b, RF-22).
-   * 
+   * Conectado a POST /api/v1/portfolio (Micronaut InvestmentController).
+   *
    * @param {PortfolioItem} item
    * @param {string} token
    * @returns {Promise<PortfolioItem>}
    */
   async saveToPortfolio(item, token) {
-    // TODO: Colocar URL hacia el endpoint
-    // Método esperado: POST
-    // Propósito: Suscribir/agregar activo al portafolio del usuario en la base relacional
-    const endpointUrl = null; // Pendiente de implementación en el backend
-
-    if (!endpointUrl) {
-      // Se mantiene la estructura y se devuelve la entidad de dominio local
-      return item;
+    if (!token) {
+      const error = new Error('Se requiere autenticación para guardar activos en el portafolio.');
+      error.status = 401;
+      throw error;
     }
 
     const payload = {
       ticker: item.ticker,
-      amount: item.amount,
-      alertsEnabled: item.alertsEnabled
+      name: item.name,
+      sector: item.sector || 'General',
+      alertsEnabled: item.alertsEnabled ?? true
     };
 
-    const response = await this.http.post(endpointUrl, payload, {
+    const response = await this.http.post(ApiConfig.endpoints.savePortfolioItem, payload, {
       headers: {
         'Authorization': `Bearer ${token}`
       }
     });
 
-    return new PortfolioItem(response);
+    return new PortfolioItem({
+      id: `asset-${response.ticker.toLowerCase()}`,
+      ticker: response.ticker,
+      name: response.name,
+      sector: response.sector,
+      amount: item.amount || 0,
+      active: response.active,
+      alertsEnabled: response.alertsEnabled,
+      followingSince: response.followingSince ? response.followingSince.split('T')[0] : null
+    });
   }
 }

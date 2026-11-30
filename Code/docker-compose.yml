@@ -1,11 +1,39 @@
 services:
   # ==============================================================================
-  # c. Servicio de Mensajería Reactiva y Pub/Sub (Redis)
-  # Canal 'market_signals' para alertas en tiempo real y desacoplamiento
+  # Base de Datos Relacional Local (PostgreSQL 16)
+  # Esquema y datos iniciales versionados en ./db/postgres/init
+  # ==============================================================================
+  postgres:
+    image: postgres:16-alpine
+    container_name: mps_postgres
+    restart: unless-stopped
+    # Puertos no expuestos al host para evitar conflictos locales; comunicación interna vía mps_network
+    # ports:
+    #   - "${POSTGRES_PORT:-5432}:5432"
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-mps_db}
+      POSTGRES_USER: ${POSTGRES_USER:-mps_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-mps_local_password}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./db/postgres/init:/docker-entrypoint-initdb.d:ro
+    networks:
+      - mps_network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-mps_user} -d ${POSTGRES_DB:-mps_db}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ==============================================================================
+  # c. Servicio de Mensajería Reactiva y Pub/Sub (Redis - Opcional / Fuera de alcance)
+  # Canal 'market_signals' bajo profile opcional 'redis'
   # ==============================================================================
   redis:
     image: redis:7.2-alpine
     container_name: mps_redis
+    profiles:
+      - redis
     restart: unless-stopped
     ports:
       - "${REDIS_PORT:-6379}:6379"
@@ -28,8 +56,9 @@ services:
     image: mongo:7.0
     container_name: mps_mongodb
     restart: unless-stopped
-    ports:
-      - "27017:27017"
+    # Comunicación interna vía mps_network sin exponer puerto al host
+    # ports:
+    #   - "27017:27017"
     environment:
       MONGO_INITDB_DATABASE: ${MONGO_DB:-mps_market_db}
     volumes:
@@ -43,8 +72,8 @@ services:
       retries: 5
 
   # ==============================================================================
-  # a. Servicio Java (Micronaut - Autenticación, Usuarios y Alertas)
-  # Se conecta a la base de datos relacional alojada en AWS (RDS PostgreSQL)
+  # a. Servicio Java (Micronaut - Autenticación, Usuarios y Portafolio)
+  # Se conecta a la base de datos relacional local PostgreSQL
   # ==============================================================================
   java-service:
     build:
@@ -55,15 +84,15 @@ services:
     ports:
       - "8080:8080"
     environment:
-      # Conexión a Base de Datos Relacional en AWS (RDS PostgreSQL)
-      DB_HOST: ${DB_HOST:-localhost}
-      DB_PORT: ${DB_PORT:-5432}
-      DB_NAME: ${DB_NAME:-mps_db}
-      JDBC_USER: ${JDBC_USER:-postgres}
-      JDBC_PASSWORD: ${JDBC_PASSWORD:-postgres}
-      DB_SSL_MODE: ${DB_SSL_MODE:-}
-      DB_SSL_ROOT_CERT: ${DB_SSL_ROOT_CERT:-}
-      JDBC_URL: ${JDBC_URL:-}
+      # Conexión a Base de Datos Relacional Local (PostgreSQL en red Docker)
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: ${POSTGRES_DB:-mps_db}
+      JDBC_USER: ${POSTGRES_USER:-mps_user}
+      JDBC_PASSWORD: ${POSTGRES_PASSWORD:-mps_local_password}
+      DB_SSL_MODE: disable
+      DB_SSL_ROOT_CERT: ""
+      JDBC_URL: ""
 
       # Parámetros de Pool y Rendimiento
       DATASOURCES_DEFAULT_MAXIMUM_POOL_SIZE: ${DATASOURCES_DEFAULT_MAXIMUM_POOL_SIZE:-20}
@@ -72,16 +101,13 @@ services:
       # Seguridad JWT
       JWT_GENERATOR_SIGNATURE_SECRET: ${JWT_GENERATOR_SIGNATURE_SECRET:-dev-secret-key-must-be-at-least-32-chars-long!}
       JWT_ACCESS_TOKEN_EXPIRATION: ${JWT_ACCESS_TOKEN_EXPIRATION:-3600}
-    volumes:
-      # Monta la carpeta Code para que el contenedor pueda leer certificados (.pem) y .env
-      - ./:/app/host:ro
     depends_on:
-      redis:
+      postgres:
         condition: service_healthy
     networks:
       - mps_network
     healthcheck:
-      test: ["CMD", "curl", "-s", "http://localhost:8080/api/v1/auth/login"]
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
       interval: 10s
       timeout: 5s
       retries: 6
@@ -89,7 +115,7 @@ services:
 
   # ==============================================================================
   # b. Servicio Python (FastAPI - Pipeline Analítico, Modelos ML & Inferencia)
-  # Se conecta al bus Redis y a MongoDB (local o en AWS vía MONGO_URI)
+  # Se conecta a MongoDB local y persiste checkpoints y datos Qlib en volúmenes
   # ==============================================================================
   python-service:
     build:
@@ -101,11 +127,9 @@ services:
       - "8000:8000"
     environment:
       PORT: 8000
-      # Conexión al servicio de mensajería interno
-      REDIS_HOST: ${REDIS_HOST:-redis}
-      REDIS_PORT: ${REDIS_PORT:-6379}
-      # Conexión a MongoDB (por defecto al contenedor mongodb de la red docker)
-      MONGO_URI: ${MONGO_URI:-mongodb://mongodb:27017}
+      REDIS_ENABLED: "false"
+      # Conexión a MongoDB (contenedor mongodb de la red docker)
+      MONGO_URI: mongodb://mongodb:27017
       MONGO_DB: ${MONGO_DB:-mps_market_db}
       # Llaves de Proveedores de Datos Financieros
       COINGECKO_APIKEY: ${COINGECKO_APIKEY:-}
@@ -113,9 +137,10 @@ services:
       FMP_APIKEY: ${FMP_APIKEY:-}
       FRED_APIKEY: ${FRED_APIKEY:-}
       POLYGON_APIKEY: ${POLYGON_APIKEY:-}
+    volumes:
+      - ml_checkpoints:/app/domain/services/models_training/checkpoints
+      - qlib_data:/app/domain/services/Qlib/qlib_data
     depends_on:
-      redis:
-        condition: service_healthy
       mongodb:
         condition: service_healthy
     networks:
@@ -158,7 +183,13 @@ networks:
     driver: bridge
 
 volumes:
+  postgres_data:
+    driver: local
   redis_data:
     driver: local
   mongo_data:
+    driver: local
+  ml_checkpoints:
+    driver: local
+  qlib_data:
     driver: local
