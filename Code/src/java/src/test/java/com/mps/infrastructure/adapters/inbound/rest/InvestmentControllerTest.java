@@ -198,4 +198,93 @@ class InvestmentControllerTest {
     void shouldRejectDeleteWithoutToken() {
         assertEquals(HttpStatus.UNAUTHORIZED, deleteExpectingError("/api/v1/portfolio/AAPL", null));
     }
+
+    @Test
+    @DisplayName("POST /api/v1/portfolio sin token debe responder 401")
+    void shouldRejectAddWithoutToken() {
+        HttpClientResponseException ex = assertThrows(HttpClientResponseException.class,
+                () -> client.toBlocking().exchange(
+                        HttpRequest.POST("/api/v1/portfolio",
+                                new InvestmentController.AddPortfolioRequest("AAPL", "Apple Inc.", "Tecnologia", true))
+                ));
+        assertEquals(HttpStatus.UNAUTHORIZED, ex.getStatus());
+    }
+
+    @Test
+    @DisplayName("POST /api/v1/portfolio con ticker inválido debe responder 400")
+    void shouldRejectAddWithInvalidTicker() {
+        LoginResponse session = registerAndLogin();
+        HttpClientResponseException ex = assertThrows(HttpClientResponseException.class,
+                () -> client.toBlocking().exchange(
+                        HttpRequest.POST("/api/v1/portfolio",
+                                        new InvestmentController.AddPortfolioRequest("INVALID*TICKER", "Test", "General", true))
+                                .bearerAuth(session.getAccessToken())
+                ));
+        assertEquals(HttpStatus.BAD_REQUEST, ex.getStatus());
+    }
+
+    @Test
+    @DisplayName("POST /api/v1/portfolio debe agregar un activo existente en catálogo y persistirlo")
+    void shouldAddExistingAssetToPortfolio() {
+        LoginResponse session = registerAndLogin();
+        String ticker = createAsset();
+
+        HttpResponse<InvestmentController.PortfolioItem> response = client.toBlocking().exchange(
+                HttpRequest.POST("/api/v1/portfolio",
+                                new InvestmentController.AddPortfolioRequest(ticker.toLowerCase(), "Ignored", "Ignored", true))
+                        .bearerAuth(session.getAccessToken()),
+                InvestmentController.PortfolioItem.class
+        );
+
+        assertEquals(HttpStatus.CREATED, response.status());
+        assertNotNull(response.body());
+        assertEquals(ticker, response.body().ticker());
+        assertTrue(response.body().alertsEnabled());
+
+        InvestmentController.PortfolioResponse mine = portfolio(session.getAccessToken());
+        assertEquals(1, mine.total());
+        assertEquals(ticker, mine.assets().get(0).ticker());
+    }
+
+    @Test
+    @DisplayName("POST /api/v1/portfolio debe crear un activo nuevo en catálogo e impedir duplicados al repetir")
+    void shouldCreateNewAssetAndBeIdempotentOnRepeat() {
+        LoginResponse session = registerAndLogin();
+        String newTicker = "NEW" + (System.nanoTime() % 100_000);
+
+        HttpResponse<InvestmentController.PortfolioItem> first = client.toBlocking().exchange(
+                HttpRequest.POST("/api/v1/portfolio",
+                                new InvestmentController.AddPortfolioRequest(newTicker, "Nuevo Activo", "Energia", true))
+                        .bearerAuth(session.getAccessToken()),
+                InvestmentController.PortfolioItem.class
+        );
+        assertEquals(HttpStatus.CREATED, first.status());
+        assertTrue(assetRepository.existsById(newTicker));
+
+        HttpResponse<InvestmentController.PortfolioItem> second = client.toBlocking().exchange(
+                HttpRequest.POST("/api/v1/portfolio",
+                                new InvestmentController.AddPortfolioRequest(newTicker, "Nuevo Activo", "Energia", false))
+                        .bearerAuth(session.getAccessToken()),
+                InvestmentController.PortfolioItem.class
+        );
+        assertEquals(HttpStatus.OK, second.status());
+        assertFalse(second.body().alertsEnabled());
+
+        InvestmentController.PortfolioResponse mine = portfolio(session.getAccessToken());
+        assertEquals(1, mine.total());
+        assertFalse(mine.assets().get(0).alertsEnabled());
+    }
+
+    @Test
+    @DisplayName("GET /health debe responder 200 OK sin token y reportar la base de datos operativa")
+    void shouldReturnHealthyStatus() {
+        HttpResponse<HealthController.HealthResponse> response = client.toBlocking().exchange(
+                HttpRequest.GET("/health"),
+                HealthController.HealthResponse.class
+        );
+        assertEquals(HttpStatus.OK, response.status());
+        assertNotNull(response.body());
+        assertEquals("healthy", response.body().status());
+        assertEquals("up", response.body().database());
+    }
 }

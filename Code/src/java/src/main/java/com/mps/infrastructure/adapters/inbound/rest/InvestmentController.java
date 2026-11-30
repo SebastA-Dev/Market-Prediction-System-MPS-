@@ -3,15 +3,19 @@ package com.mps.infrastructure.adapters.inbound.rest;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.mps.domain.ports.outbound.UserRepositoryPort;
 import com.mps.infrastructure.adapters.inbound.rest.dto.ErrorResponse;
+import com.mps.infrastructure.adapters.outbound.persistence.entity.AssetEntity;
 import com.mps.infrastructure.adapters.outbound.persistence.entity.UserConfigurationEntity;
+import com.mps.infrastructure.adapters.outbound.persistence.repository.AssetRepository;
 import com.mps.infrastructure.adapters.outbound.persistence.repository.UserConfigurationRepository;
 import io.micronaut.core.annotation.Introspected;
 import io.micronaut.http.HttpResponse;
 import io.micronaut.http.HttpStatus;
+import io.micronaut.http.annotation.Body;
 import io.micronaut.http.annotation.Controller;
 import io.micronaut.http.annotation.Delete;
 import io.micronaut.http.annotation.Get;
 import io.micronaut.http.annotation.PathVariable;
+import io.micronaut.http.annotation.Post;
 import io.micronaut.security.annotation.Secured;
 import io.micronaut.security.authentication.Authentication;
 import io.micronaut.security.rules.SecurityRule;
@@ -20,6 +24,7 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.transaction.Transactional;
 
 import java.time.Instant;
 import java.util.List;
@@ -45,11 +50,63 @@ public class InvestmentController {
 
     private final UserRepositoryPort userRepository;
     private final UserConfigurationRepository configurationRepository;
+    private final AssetRepository assetRepository;
 
     public InvestmentController(UserRepositoryPort userRepository,
-                                UserConfigurationRepository configurationRepository) {
+                                UserConfigurationRepository configurationRepository,
+                                AssetRepository assetRepository) {
         this.userRepository = Objects.requireNonNull(userRepository, "UserRepositoryPort cannot be null");
         this.configurationRepository = Objects.requireNonNull(configurationRepository, "UserConfigurationRepository cannot be null");
+        this.assetRepository = Objects.requireNonNull(assetRepository, "AssetRepository cannot be null");
+    }
+
+    @Post
+    @Transactional
+    @Operation(summary = "Agregar inversión al portafolio",
+            description = "Suscribe o registra un activo en user_configuration para el usuario autenticado (UC-09b, RF-22).")
+    @ApiResponse(responseCode = "201", description = "Activo agregado al portafolio")
+    @ApiResponse(responseCode = "200", description = "El activo ya existía en el portafolio; configuración actualizada si aplica")
+    @ApiResponse(responseCode = "400", description = "Payload nulo o ticker con formato inválido")
+    @ApiResponse(responseCode = "401", description = "Token ausente, inválido o expirado")
+    @ApiResponse(responseCode = "404", description = "El usuario del token ya no existe")
+    public HttpResponse<?> addToPortfolio(Authentication authentication, @Body AddPortfolioRequest request) {
+        UUID userId = resolveUserId(authentication);
+        if (userId == null) {
+            return error(HttpStatus.UNAUTHORIZED, "El token no contiene un identificador de usuario válido");
+        }
+        if (userRepository.findById(userId).isEmpty()) {
+            return error(HttpStatus.NOT_FOUND, "El usuario del token no existe");
+        }
+        if (request == null) {
+            return error(HttpStatus.BAD_REQUEST, "El cuerpo de la solicitud es obligatorio");
+        }
+
+        String normalizedTicker = request.ticker() == null ? "" : request.ticker().trim().toUpperCase(Locale.ROOT);
+        if (!TICKER_PATTERN.matcher(normalizedTicker).matches()) {
+            return error(HttpStatus.BAD_REQUEST, "El ticker no tiene un formato válido");
+        }
+
+        AssetEntity asset = assetRepository.findById(normalizedTicker).orElseGet(() -> {
+            String safeName = sanitizeField(request.name(), normalizedTicker, 100);
+            String safeSector = sanitizeField(request.sector(), "General", 50);
+            return assetRepository.save(new AssetEntity(normalizedTicker, safeName, safeSector, true));
+        });
+
+        var existingOpt = configurationRepository.findByUserIdAndAssetTicker(userId, normalizedTicker);
+        if (existingOpt.isPresent()) {
+            UserConfigurationEntity existing = existingOpt.get();
+            if (request.alertsEnabled() != null && existing.isAlertsEnabled() != request.alertsEnabled()) {
+                existing.setAlertsEnabled(request.alertsEnabled());
+                existing = configurationRepository.update(existing);
+            }
+            return HttpResponse.ok(PortfolioItem.from(existing));
+        }
+
+        boolean alertsEnabled = request.alertsEnabled() == null || request.alertsEnabled();
+        UserConfigurationEntity saved = configurationRepository.save(
+                new UserConfigurationEntity(UUID.randomUUID(), userId, asset, alertsEnabled, Instant.now())
+        );
+        return HttpResponse.created(PortfolioItem.from(saved));
     }
 
     @Get
@@ -115,9 +172,19 @@ public class InvestmentController {
         }
     }
 
+    private static String sanitizeField(String value, String fallback, int maxLength) {
+        String trimmed = (value == null || value.isBlank()) ? fallback : value.trim();
+        return trimmed.length() > maxLength ? trimmed.substring(0, maxLength) : trimmed;
+    }
+
     private static HttpResponse<ErrorResponse> error(HttpStatus status, String message) {
         return HttpResponse.<ErrorResponse>status(status)
                 .body(new ErrorResponse(status.getCode(), status.getReason(), message));
+    }
+
+    @Serdeable
+    @Introspected
+    public record AddPortfolioRequest(String ticker, String name, String sector, Boolean alertsEnabled) {
     }
 
     @Serdeable

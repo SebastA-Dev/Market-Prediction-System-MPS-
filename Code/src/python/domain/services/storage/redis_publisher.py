@@ -25,12 +25,35 @@ class RedisSignalPublisher:
 
     CHANNEL_NAME = "market_signals"
 
-    def __init__(self, host: Optional[str] = None, port: Optional[int] = None):
+    def __init__(
+        self,
+        host: Optional[str] = None,
+        port: Optional[int] = None,
+        enabled: Optional[bool] = None,
+    ):
         self.host = host or os.getenv("REDIS_HOST", "localhost")
         self.port = port or int(os.getenv("REDIS_PORT", "6379"))
+        if enabled is None:
+            self.enabled = os.getenv("REDIS_ENABLED", "false").strip().lower() in (
+                "1",
+                "true",
+                "yes",
+            )
+        else:
+            self.enabled = enabled
         self._client: Optional[redis.Redis] = None
+        self._disabled_logged = False
 
     def connect(self):
+        if not self.enabled:
+            if not self._disabled_logged:
+                logger.info(
+                    "[RedisPublisher] Redis deshabilitado (REDIS_ENABLED=false). Omitiendo conexión."
+                )
+                self._disabled_logged = True
+            self._client = None
+            return
+
         try:
             self._client = redis.Redis(
                 host=self.host,
@@ -48,6 +71,9 @@ class RedisSignalPublisher:
         """
         RF-13 & RF-14: Emite la señal al canal Redis 'market_signals'.
         """
+        if not self.enabled:
+            return False
+
         if self._client is None:
             self.connect()
 

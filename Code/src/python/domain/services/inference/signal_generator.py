@@ -53,12 +53,28 @@ class SignalGenerationEngine:
             )
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self._galformer_models: Dict[str, PyTorchGalformer] = {}
+        self._global_galformer_model: Optional[PyTorchGalformer] = None
         self._master_model: Optional[PyTorchMASTER] = None
+
+    @staticmethod
+    def _load_weights(model: torch.nn.Module, checkpoint_path: Path, map_location: torch.device) -> bool:
+        try:
+            try:
+                state_dict = torch.load(checkpoint_path, map_location=map_location, weights_only=True)
+            except TypeError:
+                state_dict = torch.load(checkpoint_path, map_location=map_location)
+            model.load_state_dict(state_dict)
+            logger.info(f"[SignalEngine] Checkpoint entrenado cargado: {checkpoint_path.name}")
+            return True
+        except Exception as e:
+            logger.warning(f"[SignalEngine] No se pudo cargar checkpoint {checkpoint_path.name}: {e}")
+            return False
 
     def clear_model_cache(self, ticker: Optional[str] = None) -> None:
         """Force later inferences to load newly trained local checkpoints."""
         if ticker is None:
             self._galformer_models.clear()
+            self._global_galformer_model = None
         else:
             self._galformer_models.pop(ticker, None)
         self._master_model = None
@@ -69,6 +85,7 @@ class SignalGenerationEngine:
         df_clean: pd.DataFrame,
         sector: Optional[str] = None,
         market_context_vector: Optional[np.ndarray] = None,
+        qualitative_score: float = 0.0,
     ) -> Tuple[MarketTickDocument, Optional[MarketSignalPayload]]:
         """
         Ejecuta el pipeline analítico para un activo individual con su ventana histórica.
@@ -102,6 +119,7 @@ class SignalGenerationEngine:
             market_context_vector = np.zeros_like(factor_values)
 
         trend_str = "NEUTRAL"
+        master_directional_score = 0.0
         master_tensors_bytes = b""
         with torch.no_grad():
             f_tensor = torch.from_numpy(factor_values).unsqueeze(0).to(self.device)
@@ -111,11 +129,11 @@ class SignalGenerationEngine:
                 self._master_model = PyTorchMASTER(num_factors=num_factors).to(self.device)
                 master_checkpoint = self.checkpoints_dir / "master_global.pt"
                 if master_checkpoint.is_file():
-                    self._master_model.load_state_dict(
-                        torch.load(master_checkpoint, map_location=self.device)
-                    )
+                    self._load_weights(self._master_model, master_checkpoint, self.device)
             self._master_model.eval()
             logits, guided = self._master_model(f_tensor, m_tensor)
+            probs = torch.softmax(logits, dim=-1).squeeze(0).cpu().numpy()
+            master_directional_score = float(probs[2] - probs[0])
             pred_class = int(torch.argmax(logits, dim=-1).cpu().item())
             trend_map = {0: "BEARISH", 1: "NEUTRAL", 2: "BULLISH"}
             trend_str = trend_map.get(pred_class, "NEUTRAL")
@@ -124,10 +142,10 @@ class SignalGenerationEngine:
         master_inference = MasterInference(
             raw_tensors=master_tensors_bytes,
             trend=trend_str,
-            sector_correlations={sector or "Technology": 0.85},
+            sector_correlations={sector or "Technology": round(0.5 + 0.5 * abs(master_directional_score), 4)},
         )
 
-        # 3. Inferencia Galformer (RF-08)
+        # 3. Inferencia Galformer (RF-08): checkpoint específico o galformer_global.pt
         horizon = 5
         projected_returns = np.zeros(horizon, dtype=np.float32)
         galformer_tensors_bytes = b""
@@ -139,15 +157,20 @@ class SignalGenerationEngine:
                 seq_tensor = torch.from_numpy(seq).unsqueeze(0).unsqueeze(-1).to(self.device)
                 gal_model = self._galformer_models.get(ticker)
                 if gal_model is None:
-                    gal_model = PyTorchGalformer(input_dim=1, horizon=horizon).to(self.device)
-                    galformer_checkpoint = (
-                        self.checkpoints_dir / f"galformer_{ticker.lower()}.pt"
-                    )
-                    if galformer_checkpoint.is_file():
-                        gal_model.load_state_dict(
-                            torch.load(galformer_checkpoint, map_location=self.device)
-                        )
-                    self._galformer_models[ticker] = gal_model
+                    ticker_ckpt = self.checkpoints_dir / f"galformer_{ticker.lower()}.pt"
+                    global_ckpt = self.checkpoints_dir / "galformer_global.pt"
+                    if ticker_ckpt.is_file():
+                        gal_model = PyTorchGalformer(input_dim=1, horizon=horizon).to(self.device)
+                        self._load_weights(gal_model, ticker_ckpt, self.device)
+                        self._galformer_models[ticker] = gal_model
+                    elif global_ckpt.is_file():
+                        if self._global_galformer_model is None:
+                            self._global_galformer_model = PyTorchGalformer(input_dim=1, horizon=horizon).to(self.device)
+                            self._load_weights(self._global_galformer_model, global_ckpt, self.device)
+                        gal_model = self._global_galformer_model
+                    else:
+                        gal_model = PyTorchGalformer(input_dim=1, horizon=horizon).to(self.device)
+                        self._galformer_models[ticker] = gal_model
                 gal_model.eval()
                 proj_out = gal_model(seq_tensor).squeeze(0).cpu().numpy()
                 projected_returns = proj_out
@@ -163,11 +186,25 @@ class SignalGenerationEngine:
             predicted_prices=predicted_prices,
         )
 
-        # 4. Validación Estadística Z-test (RF-09 a RF-12)
+        # 4. Fusión Galformer + MASTER + Señal Cualitativa + Validación Estadística Z-test (RF-09 a RF-12)
         hist_returns = df_clean["returns"].values
+        hist_std_h = float(np.std(hist_returns, ddof=1) * np.sqrt(horizon)) if len(hist_returns) >= 2 else 0.0
+        master_return_component = master_directional_score * hist_std_h * 0.5
+        if abs(qualitative_score) > 1e-6:
+            qual_clipped = float(np.clip(qualitative_score, -1.0, 1.0))
+            qual_return_component = qual_clipped * hist_std_h * 0.5
+            blended_return = (
+                0.55 * cumulative_ret
+                + 0.25 * master_return_component
+                + 0.20 * qual_return_component
+            )
+        else:
+            blended_return = 0.7 * cumulative_ret + 0.3 * master_return_component
+
         stat_val = StatisticalValidator.validate_prediction(
-            predicted_return=cumulative_ret,
+            predicted_return=blended_return,
             historical_returns=hist_returns,
+            horizon=horizon,
         )
 
         # 5. Niveles de Riesgo y Stop-Loss/Take-Profit (RF-40)
