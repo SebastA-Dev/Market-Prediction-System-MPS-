@@ -114,7 +114,7 @@ export class HeaderComponent {
             <!-- User Profile Menu -->
             <button id="user-profile-header-btn" class="flex items-center gap-2.5 pl-1.5 pr-3 py-1 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700/80 transition-all text-xs text-white">
               <div class="w-7 h-7 rounded-lg bg-gradient-to-tr from-indigo-500 to-purple-500 text-white font-bold flex items-center justify-center text-xs shadow-md">
-                ${user.initials || 'AW'}
+                ${user.initials || 'IN'}
               </div>
               <span class="hidden md:inline font-semibold text-slate-200" id="header-user-name">${user.displayName || 'Invitado'}</span>
               <i class="fas fa-chevron-down text-[10px] text-slate-400 ml-0.5"></i>

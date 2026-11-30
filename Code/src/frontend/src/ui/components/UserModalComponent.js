@@ -45,22 +45,22 @@ export class UserModalComponent {
         <div class="bg-slate-950 border border-slate-800 rounded-3xl w-full max-w-2xl overflow-hidden shadow-2xl flex flex-col max-h-[90vh]">
           
           <!-- User Modal Header -->
-          <div class="p-6 bg-slate-900 border-b border-slate-800 flex items-center justify-between">
-            <div class="flex items-center gap-3">
-              <div class="w-12 h-12 rounded-2xl bg-gradient-to-tr from-indigo-500 to-purple-600 text-white font-extrabold flex items-center justify-center text-lg shadow-lg">
-                ${user.initials || 'AW'}
+          <div class="p-6 bg-slate-900 border-b border-slate-800 flex items-center justify-between gap-4">
+            <div class="flex items-center gap-3 min-w-0">
+              <div class="w-12 h-12 rounded-2xl bg-gradient-to-tr from-indigo-500 to-purple-600 text-white font-extrabold flex items-center justify-center text-lg shadow-lg shrink-0">
+                ${user.initials || 'IN'}
               </div>
-              <div>
-                <h2 class="text-lg font-bold text-white flex items-center gap-2">
-                  <span id="modal-user-display-name">${user.displayName}</span>
-                  <span class="text-[10px] px-2 py-0.5 rounded-full ${user.isAuthenticated ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30' : 'bg-slate-800 text-slate-400 border border-slate-700'} font-bold">
-                    ${user.isAuthenticated ? 'Verificado (JWT)' : 'Invitado'}
+              <div class="min-w-0">
+                <h2 class="text-lg font-bold text-white flex items-center gap-2 flex-wrap">
+                  <span id="modal-user-display-name" class="truncate">${user.displayName}</span>
+                  <span class="text-[10px] px-2 py-0.5 rounded-full whitespace-nowrap ${user.isAuthenticated ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30' : 'bg-slate-800 text-slate-400 border border-slate-700'} font-bold">
+                    ${user.isAuthenticated ? 'Cuenta verificada' : 'Invitado'}
                   </span>
                 </h2>
-                <p class="text-xs text-slate-400 font-mono" id="modal-user-display-email">${user.email}</p>
+                <p class="text-xs text-slate-400 font-mono truncate" id="modal-user-display-email">${user.email}</p>
               </div>
             </div>
-            <button id="btn-close-user-modal" class="w-8 h-8 rounded-xl bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center cursor-pointer">
+            <button id="btn-close-user-modal" class="w-8 h-8 rounded-xl bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center shrink-0 cursor-pointer">
               <i class="fas fa-times"></i>
             </button>
           </div>
@@ -97,11 +97,11 @@ export class UserModalComponent {
                     </div>
                   `
                   : portfolio.map(item => `
-                    <div class="p-3.5 bg-slate-900 rounded-xl border border-slate-800 flex items-center justify-between">
-                      <div>
+                    <div class="p-3.5 bg-slate-900 rounded-xl border border-slate-800 flex items-center justify-between gap-4">
+                      <div class="min-w-0 flex-1">
                         <div class="flex items-center gap-2 mb-1">
-                          <span class="font-mono font-bold text-xs bg-slate-800 text-emerald-400 px-2 py-0.5 rounded border border-slate-700">${item.ticker}</span>
-                          <span class="font-bold text-white text-xs">${item.name}</span>
+                          <span class="font-mono font-bold text-xs bg-slate-800 text-emerald-400 px-2 py-0.5 rounded border border-slate-700 shrink-0">${item.ticker}</span>
+                          <span class="font-bold text-white text-xs truncate">${item.name}</span>
                         </div>
                         <span class="text-[10px] text-slate-400">Registrado: ${item.followingSince} • Sector: <strong class="text-emerald-400">${item.sector}</strong></span>
                       </div>
@@ -125,12 +125,12 @@ export class UserModalComponent {
                   <div class="w-full bg-slate-900 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-white">${user.email}</div>
                 </div>
                 <div>
-                  <label class="block text-xs font-bold text-slate-300 uppercase tracking-wider mb-1">Identificador de usuario</label>
+                  <label class="block text-xs font-bold text-slate-300 uppercase tracking-wider mb-1">Identificador de cuenta</label>
                   <div class="w-full bg-slate-900 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-white font-mono break-all">${user.id || 'No disponible'}</div>
                 </div>
                 <div>
                   <label class="block text-xs font-bold text-slate-300 uppercase tracking-wider mb-1">Cuenta creada</label>
-                  <div class="w-full bg-slate-900 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-white">${user.createdAt ? new Date(user.createdAt).toLocaleString() : 'Verificada por el servicio de autenticación'}</div>
+                  <div class="w-full bg-slate-900 border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-white">${user.createdAt ? new Date(user.createdAt).toLocaleString() : 'No disponible'}</div>
                 </div>
                 <p class="text-[11px] text-slate-400">Estos datos provienen de tu sesión autenticada en PostgreSQL.</p>
               </div>
@@ -163,6 +163,7 @@ export class UserModalComponent {
               <!-- Login Form -->
               <form id="form-login" class="glass-card p-4 rounded-2xl border border-slate-800 space-y-3" novalidate>
                 <h4 class="text-xs font-bold text-white uppercase tracking-wider flex items-center gap-1.5">
+                  <i class="fas fa-right-to-bracket text-emerald-400"></i> Iniciar Sesión
                   <i class="fas fa-right-to-bracket text-emerald-400"></i> Iniciar Sesión
                 </h4>
                 <div>
